@@ -36,4 +36,18 @@ describe('Trail Run font loading', () => {
         await expect(ensureTrailRunFonts()).resolves.toBeUndefined();
         expect(load).toHaveBeenCalledTimes(4);
     });
+
+    it('loads bundled fonts via globalThis.fonts in a Web Worker when document is undefined', async () => {
+        const add = vi.fn();
+        vi.stubGlobal('document', undefined);
+        vi.stubGlobal('fonts', { add });
+        vi.stubGlobal('FontFace', class {
+            load() { return Promise.resolve(this); }
+        });
+
+        const { ensureTrailRunFonts } = await import('../modules/trailRunFonts');
+        await ensureTrailRunFonts();
+
+        expect(add).toHaveBeenCalledTimes(2);
+    });
 });

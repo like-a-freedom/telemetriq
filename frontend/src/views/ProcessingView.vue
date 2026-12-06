@@ -162,6 +162,11 @@ import {
 import { normalizeProcessingError } from "../stores/storeUtils";
 import { buildTelemetryTimeline } from "../modules/telemetryCore";
 import { VideoProcessor } from "../modules/videoProcessor";
+import {
+  WorkerVideoProcessor,
+  canUseVideoProcessingWorker,
+  type VideoProcessingRunner,
+} from "../modules/videoProcessing/workerRunner";
 import { preparePointsWithPower } from "../modules/telemetry/powerEstimator";
 import { getWebGPUStatus, toggleWebGPU } from "../modules/webgpu";
 import { useSeo } from "../composables/useSeo";
@@ -181,7 +186,7 @@ const filesStore = useFilesStore();
 const processingStore = useProcessingStore();
 const settingsStore = useSettingsStore();
 const syncStore = useSyncStore();
-const processorRef = ref<VideoProcessor | null>(null);
+const processorRef = ref<VideoProcessingRunner | null>(null);
 const isE2E =
   new URLSearchParams(window.location.search).has("e2e") ||
   window.sessionStorage.getItem("e2e-mode") === "1";
@@ -230,15 +235,19 @@ async function startProcessingFlow(): Promise<void> {
     const safeSyncOffset = Number.isFinite(syncStore.offsetSeconds)
       ? syncStore.offsetSeconds
       : 0;
-    const processor = new VideoProcessor({
+    const processorOptions = {
       videoFile: filesStore.videoFile!,
       videoMeta,
       telemetryFrames,
       syncOffsetSeconds: safeSyncOffset,
       overlayConfig: settingsStore.overlayConfig,
-      onProgress: (progress) => processingStore.updateProgress(progress),
+      onProgress: (progress: Parameters<typeof processingStore.updateProgress>[0]) =>
+        processingStore.updateProgress(progress),
       useFfmpegMux: typeof SharedArrayBuffer !== "undefined",
-    });
+    };
+    const processor: VideoProcessingRunner = canUseVideoProcessingWorker()
+      ? new WorkerVideoProcessor(processorOptions)
+      : new VideoProcessor(processorOptions);
     processorRef.value = processor;
 
     const result = await processor.process();

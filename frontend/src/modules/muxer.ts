@@ -8,6 +8,7 @@ import {
     Mp4OutputFormat,
     Output,
     StreamTarget,
+    type StreamTargetChunk,
 } from 'mediabunny';
 import { toMediabunnyVideoCodec, toMediabunnyAudioCodec } from './videoProcessing/codecUtils';
 import type { VideoMeta } from '../core/types';
@@ -28,10 +29,55 @@ export interface Muxer {
     ): Promise<StreamingMuxSession>;
 }
 
+interface SyncAccessHandleLike {
+    write(buffer: BufferSource, options?: { at?: number }): number;
+    flush(): void;
+    close(): void;
+    truncate?(newSize: number): void;
+}
+
+interface WorkerFileSystemFileHandle extends FileSystemFileHandle {
+    createSyncAccessHandle?: () => Promise<SyncAccessHandleLike>;
+}
+
 interface OpfsResources {
     fileHandle: FileSystemFileHandle;
-    writable: FileSystemWritableFileStream;
+    closeHandle: () => Promise<void>;
     root: FileSystemDirectoryHandle;
+}
+
+function createWritableFromSyncHandle(syncHandle: SyncAccessHandleLike): {
+    writable: WritableStream<StreamTargetChunk>;
+    closeHandle: () => Promise<void>;
+} {
+    let closed = false;
+    const closeOnce = (): void => {
+        if (closed) return;
+        closed = true;
+        syncHandle.flush();
+        syncHandle.close();
+    };
+
+    const writable = new WritableStream<StreamTargetChunk>({
+        write(chunk) {
+            if (chunk.type === 'write') {
+                syncHandle.write(chunk.data, { at: chunk.position });
+            }
+        },
+        close() {
+            closeOnce();
+        },
+        abort() {
+            closeOnce();
+        },
+    });
+
+    return {
+        writable,
+        closeHandle: async () => {
+            closeOnce();
+        },
+    };
 }
 
 const OPFS_FILE_PREFIX = 'tmq-mux-';
@@ -55,6 +101,27 @@ async function runScheduledOpfsCleanup(): Promise<void> {
     }
 }
 
+async function cleanupStaleOpfsFiles(root: FileSystemDirectoryHandle): Promise<void> {
+    const iterableRoot = root as FileSystemDirectoryHandle & {
+        entries?: () => AsyncIterableIterator<[string, FileSystemHandle]>;
+    };
+    if (typeof iterableRoot.entries !== 'function') return;
+
+    try {
+        for await (const [name] of iterableRoot.entries()) {
+            if (name.startsWith(OPFS_FILE_PREFIX)) {
+                try {
+                    await root.removeEntry(name);
+                } catch {
+                    // best-effort cleanup (file may still be locked)
+                }
+            }
+        }
+    } catch {
+        // best-effort cleanup
+    }
+}
+
 async function tryCreateOpfsTarget(): Promise<{
     target: StreamTarget;
     opfs: OpfsResources;
@@ -65,13 +132,40 @@ async function tryCreateOpfsTarget(): Promise<{
         await runScheduledOpfsCleanup();
 
         const root = await navigator.storage.getDirectory();
+        await cleanupStaleOpfsFiles(root);
         const fileName = `${OPFS_FILE_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`;
-        const fileHandle = await root.getFileHandle(fileName, { create: true });
+        const fileHandle = await root.getFileHandle(fileName, { create: true }) as WorkerFileSystemFileHandle;
+
+        // Prefer createSyncAccessHandle in Dedicated Web Workers (supported on iOS Safari where createWritable is absent)
+        if (typeof fileHandle.createSyncAccessHandle === 'function') {
+            const syncHandle = await fileHandle.createSyncAccessHandle();
+            syncHandle.truncate?.(0);
+            const { writable, closeHandle } = createWritableFromSyncHandle(syncHandle);
+            return {
+                target: new StreamTarget(writable, { chunked: true }),
+                opfs: {
+                    fileHandle,
+                    root,
+                    closeHandle,
+                },
+            };
+        }
+
+        if (typeof fileHandle.createWritable !== 'function') {
+            return null;
+        }
+
         const writable = await fileHandle.createWritable({ keepExistingData: false });
 
         return {
-            target: new StreamTarget(writable),
-            opfs: { fileHandle, writable, root },
+            target: new StreamTarget(writable, { chunked: true }),
+            opfs: {
+                fileHandle,
+                root,
+                closeHandle: async () => {
+                    await writable.close();
+                },
+            },
         };
     } catch {
         return null;
@@ -80,9 +174,9 @@ async function tryCreateOpfsTarget(): Promise<{
 
 async function finalizeOpfsBlob(opfs: OpfsResources): Promise<Blob> {
     try {
-        await opfs.writable.close();
+        await opfs.closeHandle();
     } catch {
-        // writable may already be closed by StreamTarget finalize
+        // handle may already be closed by StreamTarget finalize
     }
 
     const file = await opfs.fileHandle.getFile();

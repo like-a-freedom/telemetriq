@@ -9,6 +9,7 @@ import { mapProgressPhase } from '../modules/videoProcessing/progressUtils';
 const PERSISTED_RESULT_KEY = 'processing-result';
 const PERSISTED_PROCESSING_STATE_KEY = 'processing-state';
 const PROCESSING_STATE_PERSIST_INTERVAL_MS = 5000;
+const APPLE_MOBILE_MAX_PERSIST_RESULT_BYTES = 64 * 1024 * 1024;
 
 interface PersistedProcessingState {
     phase: ProcessingProgress['phase'];
@@ -118,6 +119,14 @@ export const useProcessingStore = defineStore('processing', () => {
 
     async function finalizeResult(blob: Blob): Promise<void> {
         setResult(blob);
+
+        // On memory-constrained Apple mobile WebKit devices, avoid copying large
+        // final videos a second time into OPFS/IndexedDB on the main thread.
+        if (shouldAvoidInlineResultPreview() && blob.size > APPLE_MOBILE_MAX_PERSIST_RESULT_BYTES) {
+            await deletePersistedProcessingState();
+            return;
+        }
+
         const persisted = await persistResult(blob);
         if (persisted) {
             await deletePersistedProcessingState();

@@ -6,6 +6,14 @@ import type { DemuxedMedia } from '../modules/videoProcessingTypes';
 import type { VideoMeta } from '../core/types';
 
 class MockBufferTarget { }
+class MockStreamTarget {
+    writable: WritableStream;
+    options?: unknown;
+    constructor(writable: WritableStream, options?: unknown) {
+        this.writable = writable;
+        this.options = options;
+    }
+}
 class MockMp4OutputFormat { }
 
 class MockEncodedVideoPacketSource {
@@ -35,6 +43,7 @@ vi.mock('mediabunny', () => ({
     EncodedVideoPacketSource: MockEncodedVideoPacketSource,
     EncodedAudioPacketSource: MockEncodedAudioPacketSource,
     BufferTarget: MockBufferTarget,
+    StreamTarget: MockStreamTarget,
     Mp4OutputFormat: MockMp4OutputFormat,
 }));
 
@@ -210,6 +219,53 @@ describe('muxer', () => {
 
             expect(result).toBeInstanceOf(Blob);
             expect((result as Blob).type).toBe('video/mp4');
+        });
+
+        it('uses OPFS createSyncAccessHandle in Web Workers when createWritable is unavailable', async () => {
+            const syncHandle = {
+                write: vi.fn((data: Uint8Array) => data.byteLength),
+                flush: vi.fn(),
+                close: vi.fn(),
+                truncate: vi.fn(),
+            };
+            const opfsFile = new File([new Uint8Array([1, 2, 3])], 'out.mp4', { type: 'video/mp4' });
+            const fileHandle = {
+                name: 'tmq-mux-sync.mp4',
+                createSyncAccessHandle: vi.fn().mockResolvedValue(syncHandle),
+                getFile: vi.fn().mockResolvedValue(opfsFile),
+            };
+            const root = {
+                getFileHandle: vi.fn().mockResolvedValue(fileHandle),
+                removeEntry: vi.fn().mockResolvedValue(undefined),
+            };
+
+            const originalStorage = navigator.storage;
+            Object.defineProperty(navigator, 'storage', {
+                value: { getDirectory: vi.fn().mockResolvedValue(root) },
+                configurable: true,
+            });
+
+            try {
+                const abortController = new AbortController();
+                const session = await muxer.startStreamingMuxSession(
+                    mockDemuxed,
+                    mockVideoMeta,
+                    abortController.signal,
+                );
+
+                expect(session.opfsAvailable).toBe(true);
+                expect(fileHandle.createSyncAccessHandle).toHaveBeenCalledTimes(1);
+
+                const blob = await session.finalize([], undefined);
+                expect(blob).toBe(opfsFile);
+                expect(syncHandle.flush).toHaveBeenCalledTimes(1);
+                expect(syncHandle.close).toHaveBeenCalledTimes(1);
+            } finally {
+                Object.defineProperty(navigator, 'storage', {
+                    value: originalStorage,
+                    configurable: true,
+                });
+            }
         });
     });
 });

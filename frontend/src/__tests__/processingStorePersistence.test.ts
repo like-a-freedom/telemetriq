@@ -115,4 +115,30 @@ describe('processingStore persisted result recovery', () => {
             framesProcessed: 1490,
         });
     });
+
+    it('skips redundant full-file persistence for large blobs on Apple mobile WebKit', async () => {
+        const originalUserAgent = navigator.userAgent;
+        Object.defineProperty(navigator, 'userAgent', {
+            value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1',
+            configurable: true,
+        });
+
+        try {
+            const { useProcessingStore } = await import('../stores/processingStore');
+            const store = useProcessingStore();
+            store.startProcessing(1000);
+
+            const largeBlob = { size: 80 * 1024 * 1024, type: 'video/mp4' } as Blob;
+            await store.finalizeResult(largeBlob);
+
+            expect(store.hasResult).toBe(true);
+            expect(store.isComplete).toBe(true);
+            expect(persistedFiles.has('processing-result')).toBe(false);
+        } finally {
+            Object.defineProperty(navigator, 'userAgent', {
+                value: originalUserAgent,
+                configurable: true,
+            });
+        }
+    });
 });
