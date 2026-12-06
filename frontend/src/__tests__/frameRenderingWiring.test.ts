@@ -96,8 +96,28 @@ describe('renderAndEncodeFrame wiring', () => {
         await renderAndEncodeFrame(params);
 
         expect(renderOverlaySpy).toHaveBeenCalledTimes(1);
-        const renderContext = renderOverlaySpy.mock.calls[0]![5] as { ghostRoute?: unknown };
+        const renderContext = renderOverlaySpy.mock.calls[0]![5] as {
+            ghostRoute?: unknown;
+            hrHistory?: number[];
+            elevationHistory?: number[];
+        };
         expect(renderContext.ghostRoute).toBeUndefined();
+        expect(renderContext.hrHistory).toBeUndefined();
+        expect(renderContext.elevationHistory).toBeUndefined();
+    });
+
+    it('computes hrHistory and elevationHistory only for the trail-run layout', async () => {
+        const params = makeParams({ config: getTemplateConfig('trail-run') });
+
+        await renderAndEncodeFrame(params);
+
+        expect(renderOverlaySpy).toHaveBeenCalledTimes(1);
+        const renderContext = renderOverlaySpy.mock.calls[0]![5] as {
+            hrHistory?: number[];
+            elevationHistory?: number[];
+        };
+        expect(renderContext.hrHistory?.length).toBeGreaterThan(0);
+        expect(renderContext.elevationHistory).toBeDefined();
     });
 
     it('skips the overlay when the video time falls outside the track', async () => {

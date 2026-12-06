@@ -278,29 +278,52 @@ function _interpolateDiscrete(
     return value === undefined ? undefined : Math.round(value);
 }
 
+function _collectBackwardWindowMetrics(
+    frames: TelemetryFrame[],
+    endIndex: number,
+    gpxTime: number,
+    lookbackSeconds: number,
+): { paces: number[]; speedsMs: number[] } {
+    const windowStart = gpxTime - lookbackSeconds;
+    const paces: number[] = [];
+    const speedsMs: number[] = [];
+
+    for (let index = endIndex; index >= 0; index -= 1) {
+        const frame = frames[index]!;
+        if (frame.timeOffset > gpxTime) continue;
+        if (frame.timeOffset < windowStart) break;
+
+        if (frame.paceSecondsPerKm !== undefined) {
+            paces.push(frame.paceSecondsPerKm);
+        }
+        if (frame.speedKmh !== undefined) {
+            speedsMs.push(frame.speedKmh / 3.6);
+        }
+    }
+
+    return { paces, speedsMs };
+}
+
 function _interpolatePace(frames: TelemetryFrame[], gpxTime: number): number | undefined {
-    const { beforeFrame, afterFrame, interpolationFactor } = _findSurroundingFrames(frames, gpxTime);
+    const indices = _findBracketingIndices(frames, gpxTime);
+    const beforeFrame = frames[indices.before]!;
+    const afterFrame = frames[indices.after]!;
     const frameGapSeconds = afterFrame.timeOffset - beforeFrame.timeOffset;
+    const interpolationFactor =
+        indices.before === indices.after || frameGapSeconds === 0
+            ? 0
+            : (gpxTime - beforeFrame.timeOffset) / frameGapSeconds;
 
     if (frameGapSeconds <= MAX_INTERPOLATED_PACE_GAP_SECONDS) {
-        const backwardPaces = frames
-            .filter((frame) =>
-                frame.timeOffset <= gpxTime
-                && frame.timeOffset >= gpxTime - PACE_DISPLAY_LOOKBACK_SECONDS
-                && frame.paceSecondsPerKm !== undefined,
-            )
-            .map((frame) => frame.paceSecondsPerKm as number);
+        const { paces: backwardPaces, speedsMs: backwardSpeeds } = _collectBackwardWindowMetrics(
+            frames,
+            indices.after,
+            gpxTime,
+            PACE_DISPLAY_LOOKBACK_SECONDS,
+        );
 
         if (backwardPaces.length >= 2) return median(backwardPaces);
         if (backwardPaces.length === 1) return backwardPaces[0];
-
-        const backwardSpeeds = frames
-            .filter((frame) =>
-                frame.timeOffset <= gpxTime
-                && frame.timeOffset >= gpxTime - PACE_DISPLAY_LOOKBACK_SECONDS
-                && frame.speedKmh !== undefined,
-            )
-            .map((frame) => (frame.speedKmh as number) / 3.6);
 
         const speedMedian = median(backwardSpeeds);
         if (speedMedian !== undefined) return speedMsToPaceSecondsPerKm(speedMedian);

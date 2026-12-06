@@ -24,6 +24,10 @@ export interface RenderFrameParams {
     encodedFrameCount: number;
 }
 
+function needsTrailRunHistory(config: ExtendedOverlayConfig): boolean {
+    return config.layoutMode === 'trail-run' || config.templateId === 'trail-run';
+}
+
 export async function renderAndEncodeFrame(params: RenderFrameParams): Promise<void> {
     const {
         frame, canvas, ctx, videoMeta, videoRotation, telemetryFrames,
@@ -38,21 +42,26 @@ export async function renderAndEncodeFrame(params: RenderFrameParams): Promise<v
         videoMeta.duration,
     );
 
-    const hrHistory = getInterpolatedHeartRateHistory(
-        telemetryFrames,
-        videoTimeSec,
-        safeSyncOffsetSeconds,
-        TRAIL_RUN_GRAPH_LOOKBACK_SECONDS,
-        TRAIL_RUN_GRAPH_SAMPLE_COUNT,
-    );
+    const includeTrailHistory = telemetry !== null && needsTrailRunHistory(config);
+    const hrHistory = includeTrailHistory
+        ? getInterpolatedHeartRateHistory(
+            telemetryFrames,
+            videoTimeSec,
+            safeSyncOffsetSeconds,
+            TRAIL_RUN_GRAPH_LOOKBACK_SECONDS,
+            TRAIL_RUN_GRAPH_SAMPLE_COUNT,
+        )
+        : undefined;
 
-    const elevationHistory = getInterpolatedElevationHistory(
-        telemetryFrames,
-        videoTimeSec,
-        safeSyncOffsetSeconds,
-        TRAIL_RUN_GRAPH_LOOKBACK_SECONDS,
-        TRAIL_RUN_GRAPH_SAMPLE_COUNT,
-    );
+    const elevationHistory = includeTrailHistory
+        ? getInterpolatedElevationHistory(
+            telemetryFrames,
+            videoTimeSec,
+            safeSyncOffsetSeconds,
+            TRAIL_RUN_GRAPH_LOOKBACK_SECONDS,
+            TRAIL_RUN_GRAPH_SAMPLE_COUNT,
+        )
+        : undefined;
 
     drawVideoFrameWithRotation(ctx, frame, videoMeta.width, videoMeta.height, videoRotation);
     if (telemetry) {
