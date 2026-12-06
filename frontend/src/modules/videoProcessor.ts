@@ -10,8 +10,12 @@ import {
     createProcessingProgressReporter,
     createMuxProgressReporter,
 } from './videoProcessing/progressUtils';
-import { isCodecQueuePressureHigh, waitForCodecQueues } from './videoProcessingTypes';
-import type { DemuxedMedia, StreamingMuxSession } from './videoProcessingTypes';
+import {
+    createInFlightSlotGate,
+    isCodecQueuePressureHigh,
+    waitForCodecQueues,
+} from './videoProcessingTypes';
+import type { DemuxedMedia, InFlightSlotGate, StreamingMuxSession } from './videoProcessingTypes';
 import { renderAndEncodeFrame, createVideoChunk, closeCodec } from './videoProcessing';
 import { createVideoProcessingProfiler } from './videoProcessing/profiler';
 import { getVideoProcessingDeviceProfile } from './videoProcessing/deviceProfile';
@@ -321,13 +325,18 @@ export class VideoProcessor {
         const processingProfile = getVideoProcessingDeviceProfile();
         const processingState = this.initializeProcessingState(params, processingProfile);
 
-        await this.tryInitializeWebGPU();
-
         const { encoder, encodeMeta } = await this.setupEncoder(params, processingState);
-        const { decoder, inFlightTasks } = this.setupDecoder(params, processingState, encoder, encodeMeta, canvas);
+        const { decoder, inFlightGate } = this.setupDecoder(
+            params,
+            processingState,
+            encoder,
+            encodeMeta,
+            canvas,
+            processingProfile.maxInFlightFrameTasks,
+        );
 
         await this.activeProfiler.measure('processing', async () => {
-            await this.decodeAllFrames(params, decoder, processingState, inFlightTasks, encoder, processingProfile);
+            await this.decodeAllFrames(params, decoder, processingState, inFlightGate, encoder, processingProfile);
         });
 
         if (processingState.error) throw processingState.error;
@@ -386,20 +395,6 @@ export class VideoProcessor {
         return state;
     }
 
-    private async tryInitializeWebGPU(): Promise<void> {
-        if (typeof navigator === 'undefined' || !('gpu' in navigator)) return;
-
-        try {
-            const { WebGPUAdapter } = await import('./webgpu/webgpuAdapter');
-            if (WebGPUAdapter.isSupported()) {
-                const adapter = WebGPUAdapter.getInstance();
-                await adapter.ensureInitialized();
-            }
-        } catch (error) {
-            console.warn('[VideoProcessor] Failed to load WebGPU adapter:', error);
-        }
-    }
-
     private async setupEncoder(
         params: ProcessFramesParams,
         state: ProcessingState,
@@ -447,23 +442,24 @@ export class VideoProcessor {
         encoder: VideoEncoder,
         encodeMeta: VideoMeta,
         canvas: OffscreenCanvas,
-    ): { decoder: VideoDecoder; inFlightTasks: { count: number } } {
+        maxInFlightFrameTasks: number,
+    ): { decoder: VideoDecoder; inFlightGate: InFlightSlotGate } {
         const ctx = canvas.getContext('2d')!;
         if (encodeMeta.width !== params.videoMeta.width || encodeMeta.height !== params.videoMeta.height) {
             canvas.width = encodeMeta.width;
             canvas.height = encodeMeta.height;
         }
 
-        const inFlightTasks = { count: 0 };
+        const inFlightGate = createInFlightSlotGate(maxInFlightFrameTasks);
 
         const decoder = this.codecManager.createDecoder(
             params.demuxed.videoTrack.codec,
             params.demuxed.videoTrack.description,
-            (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightTasks),
+            (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightGate),
             state.recordError,
         );
 
-        return { decoder, inFlightTasks };
+        return { decoder, inFlightGate };
     }
 
     private processDecodedFrame(
@@ -474,9 +470,9 @@ export class VideoProcessor {
         encodeMeta: VideoMeta,
         canvas: OffscreenCanvas,
         ctx: OffscreenCanvasRenderingContext2D,
-        inFlightTasks: { count: number },
+        inFlightGate: InFlightSlotGate,
     ): void {
-        inFlightTasks.count += 1;
+        inFlightGate.acquire();
         state.frameProcessingQueue = state.frameProcessingQueue
             .then(async () => {
                 if (this.abortController.signal.aborted) {
@@ -500,7 +496,7 @@ export class VideoProcessor {
                 state.encodedFrameCount += 1;
             })
             .finally(() => {
-                inFlightTasks.count = Math.max(0, inFlightTasks.count - 1);
+                inFlightGate.release();
             })
             .catch((error) => {
                 frame.close();
@@ -512,7 +508,7 @@ export class VideoProcessor {
         params: ProcessFramesParams,
         decoder: VideoDecoder,
         state: ProcessingState,
-        inFlightTasks: { count: number },
+        inFlightGate: InFlightSlotGate,
         encoder: VideoEncoder,
         processingProfile: { maxInFlightFrameTasks: number; codecQueueHighWatermark: number },
     ): Promise<void> {
@@ -527,9 +523,8 @@ export class VideoProcessor {
                     if (this.abortController.signal.aborted) break;
                 }
 
-                if (inFlightTasks.count >= processingProfile.maxInFlightFrameTasks) {
-                    await state.frameProcessingQueue;
-                }
+                await inFlightGate.waitForAvailableSlot(this.abortController.signal);
+                if (this.abortController.signal.aborted) break;
 
                 const chunk = createVideoChunk(sample);
                 decoder.decode(chunk);

@@ -55,6 +55,63 @@ export interface CodecQueues {
 }
 
 export const CODEC_QUEUE_HIGH_WATERMARK = 24;
+const CODEC_DEQUEUE_SAFETY_POLL_MS = 25;
+
+export interface InFlightSlotGate {
+    readonly count: number;
+    acquire(): void;
+    release(): void;
+    waitForAvailableSlot(signal?: AbortSignal): Promise<void>;
+}
+
+export function createInFlightSlotGate(maxInFlight: number): InFlightSlotGate {
+    const limit = Math.max(1, maxInFlight);
+    let inFlight = 0;
+    let waiter: (() => void) | null = null;
+
+    const notifyIfAvailable = (): void => {
+        if (inFlight < limit && waiter) {
+            const resolve = waiter;
+            waiter = null;
+            resolve();
+        }
+    };
+
+    return {
+        get count(): number {
+            return inFlight;
+        },
+        acquire(): void {
+            inFlight += 1;
+        },
+        release(): void {
+            inFlight = Math.max(0, inFlight - 1);
+            notifyIfAvailable();
+        },
+        waitForAvailableSlot(signal?: AbortSignal): Promise<void> {
+            if (inFlight < limit || signal?.aborted) {
+                return Promise.resolve();
+            }
+
+            return new Promise<void>((resolve) => {
+                const onAbort = (): void => {
+                    if (waiter === finish) {
+                        waiter = null;
+                    }
+                    resolve();
+                };
+
+                const finish = (): void => {
+                    signal?.removeEventListener('abort', onAbort);
+                    resolve();
+                };
+
+                waiter = finish;
+                signal?.addEventListener('abort', onAbort, { once: true });
+            });
+        },
+    };
+}
 
 export function isCodecQueuePressureHigh(
     decoder: VideoDecoder,
@@ -65,19 +122,61 @@ export function isCodecQueuePressureHigh(
         || encoder.encodeQueueSize > highWatermark;
 }
 
+function supportsDequeueEvents(codec: unknown): codec is EventTarget {
+    return typeof codec === 'object'
+        && codec !== null
+        && typeof (codec as EventTarget).addEventListener === 'function'
+        && typeof (codec as EventTarget).removeEventListener === 'function';
+}
+
+function waitForNextCodecDequeue(
+    decoder: VideoDecoder,
+    encoder: VideoEncoder,
+    signal: AbortSignal,
+): Promise<void> {
+    if (!supportsDequeueEvents(decoder) && !supportsDequeueEvents(encoder)) {
+        return new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    return new Promise<void>((resolve) => {
+        let settled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = (): void => {
+            if (settled) return;
+            settled = true;
+            if (timerId !== null) {
+                clearTimeout(timerId);
+                timerId = null;
+            }
+            if (supportsDequeueEvents(decoder)) {
+                decoder.removeEventListener('dequeue', cleanup);
+            }
+            if (supportsDequeueEvents(encoder)) {
+                encoder.removeEventListener('dequeue', cleanup);
+            }
+            signal.removeEventListener('abort', cleanup);
+            resolve();
+        };
+
+        if (supportsDequeueEvents(decoder)) {
+            decoder.addEventListener('dequeue', cleanup);
+        }
+        if (supportsDequeueEvents(encoder)) {
+            encoder.addEventListener('dequeue', cleanup);
+        }
+        signal.addEventListener('abort', cleanup, { once: true });
+        timerId = setTimeout(cleanup, CODEC_DEQUEUE_SAFETY_POLL_MS);
+    });
+}
+
 export async function waitForCodecQueues(
     decoder: VideoDecoder,
     encoder: VideoEncoder,
     signal: AbortSignal,
     highWatermark = CODEC_QUEUE_HIGH_WATERMARK,
 ): Promise<void> {
-    let spin = 0;
     while (!signal.aborted && isCodecQueuePressureHigh(decoder, encoder, highWatermark)) {
-        if (spin % 2 === 0) {
-            await Promise.resolve();
-        } else {
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        }
-        spin += 1;
+        await waitForNextCodecDequeue(decoder, encoder, signal);
     }
 }
