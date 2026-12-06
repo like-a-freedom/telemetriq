@@ -24,6 +24,12 @@ export interface VideoCodecManager {
     ): Promise<{ encoder: VideoEncoder; encodeMeta: VideoMeta }>;
 }
 
+const HARDWARE_PREFERENCE_ORDER: readonly HardwareAcceleration[] = [
+    'prefer-hardware',
+    'no-preference',
+    'prefer-software',
+];
+
 export function createVideoCodecManager(): VideoCodecManager {
     return {
         createDecoder(
@@ -39,7 +45,10 @@ export function createVideoCodecManager(): VideoCodecManager {
                 },
             });
 
-            const decoderConfig: VideoDecoderConfig = { codec };
+            const decoderConfig: VideoDecoderConfig = {
+                codec,
+                hardwareAcceleration: 'prefer-hardware',
+            };
             if (description) decoderConfig.description = description;
             decoder.configure(decoderConfig);
             return decoder;
@@ -80,36 +89,20 @@ export function createVideoCodecManager(): VideoCodecManager {
                 targetMeta: VideoMeta,
             ): Promise<VideoEncoderConfig | undefined> => {
                 const targetBitrate = estimateTargetBitrate(meta, targetMeta, meta.fileSize);
-                const buildVariantConfigs = (codec: string): VideoEncoderConfig[] => {
-                    const common: Omit<VideoEncoderConfig, 'codec'> = {
-                        width: targetMeta.width,
-                        height: targetMeta.height,
-                        bitrate: targetBitrate,
-                        framerate: targetMeta.fps,
-                    };
-
-                    return [
-                        {
-                            ...common,
-                            codec,
-                            hardwareAcceleration: 'prefer-hardware',
-                        },
-                        {
-                            ...common,
-                            codec,
-                            hardwareAcceleration: 'no-preference',
-                        },
-                        {
-                            ...common,
-                            codec,
-                            hardwareAcceleration: 'prefer-software',
-                        },
-                    ];
+                const common: Omit<VideoEncoderConfig, 'codec' | 'hardwareAcceleration'> = {
+                    width: targetMeta.width,
+                    height: targetMeta.height,
+                    bitrate: targetBitrate,
+                    framerate: targetMeta.fps,
                 };
 
-                for (const codec of codecCandidates) {
-                    const variants = buildVariantConfigs(codec);
-                    for (const candidate of variants) {
+                for (const hardwareAcceleration of HARDWARE_PREFERENCE_ORDER) {
+                    for (const codec of codecCandidates) {
+                        const candidate: VideoEncoderConfig = {
+                            ...common,
+                            codec,
+                            hardwareAcceleration,
+                        };
                         const support = await VideoEncoder.isConfigSupported(candidate);
                         if (support.supported) {
                             return candidate;

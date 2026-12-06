@@ -62,6 +62,21 @@ describe('video-codec-manager', () => {
             expect(config).toBeDefined();
             expect(config?.description).toBe(description);
         });
+
+        it('requests hardware acceleration by default', () => {
+            const configureSpy = vi.fn();
+
+            globalThis.VideoDecoder = class MockVideoDecoder {
+                configure = configureSpy;
+            } as any;
+
+            manager.createDecoder('hvc1.1.6.L153.B0', undefined, vi.fn(), vi.fn());
+
+            expect(configureSpy).toHaveBeenCalledWith(expect.objectContaining({
+                codec: 'hvc1.1.6.L153.B0',
+                hardwareAcceleration: 'prefer-hardware',
+            }));
+        });
     });
 
     describe('isVideoTrackDecodable', () => {
@@ -134,6 +149,57 @@ describe('video-codec-manager', () => {
             await expect(
                 manager.createEncoder(mockVideoMeta, 'avc1.640028', vi.fn(), vi.fn())
             ).rejects.toThrow();
+        });
+
+        it('prefers hardware-accelerated AVC over software HEVC when HEVC hardware is unavailable', async () => {
+            const configureSpy = vi.fn();
+            const checkedConfigs: VideoEncoderConfig[] = [];
+
+            globalThis.VideoEncoder = class MockVideoEncoder {
+                static isConfigSupported = vi.fn(async (config: VideoEncoderConfig) => {
+                    checkedConfigs.push(config);
+                    const isSoftwareHevc =
+                        (config.codec.startsWith('hvc1') || config.codec.startsWith('hev1'))
+                        && config.hardwareAcceleration === 'prefer-software';
+                    const isHardwareAvc =
+                        config.codec.startsWith('avc1')
+                        && config.hardwareAcceleration === 'prefer-hardware';
+                    return { supported: isSoftwareHevc || isHardwareAvc };
+                });
+                state = 'unconfigured';
+                configure = configureSpy;
+                set output(_: any) { }
+                set error(_: any) { }
+            } as any;
+
+            await manager.createEncoder(mockVideoMeta, 'hvc1.1.6.L153.B0', vi.fn(), vi.fn());
+
+            expect(configureSpy).toHaveBeenCalledWith(expect.objectContaining({
+                codec: expect.stringMatching(/^avc1\./),
+                hardwareAcceleration: 'prefer-hardware',
+            }));
+            expect(checkedConfigs.every((c) => c.hardwareAcceleration === 'prefer-hardware')).toBe(true);
+        });
+
+        it('falls back to no-preference and prefer-software only after all hardware candidates fail', async () => {
+            const configureSpy = vi.fn();
+
+            globalThis.VideoEncoder = class MockVideoEncoder {
+                static isConfigSupported = vi.fn(async (config: VideoEncoderConfig) => ({
+                    supported: config.codec === 'hvc1.1.6.L153.B0' && config.hardwareAcceleration === 'prefer-software',
+                }));
+                state = 'unconfigured';
+                configure = configureSpy;
+                set output(_: any) { }
+                set error(_: any) { }
+            } as any;
+
+            await manager.createEncoder(mockVideoMeta, 'hvc1.1.6.L153.B0', vi.fn(), vi.fn());
+
+            expect(configureSpy).toHaveBeenCalledWith(expect.objectContaining({
+                codec: 'hvc1.1.6.L153.B0',
+                hardwareAcceleration: 'prefer-software',
+            }));
         });
     });
 });
