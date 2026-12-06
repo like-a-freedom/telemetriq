@@ -190,7 +190,7 @@ describe('Overlay Renderer', () => {
         expect(offscreenCreateCount).toBe(createdAfterFirstRender);
     });
 
-    it('should bypass cache for high-resolution renders', async () => {
+    it('should bypass cache for ultra-high-resolution renders above 4K', async () => {
         const frame: TelemetryFrame = {
             timeOffset: 120,
             hr: 147,
@@ -200,16 +200,50 @@ describe('Overlay Renderer', () => {
             movingTimeSeconds: 120,
         };
 
-        const ctx1 = createStubContext({ id: 'dest-hires-first' }) as unknown as CanvasRenderingContext2D;
-        const ctx2 = createStubContext({ id: 'dest-hires-second' }) as unknown as CanvasRenderingContext2D;
+        const ctx1 = createStubContext({ id: 'dest-8k-first' }) as unknown as CanvasRenderingContext2D;
+        const ctx2 = createStubContext({ id: 'dest-8k-second' }) as unknown as CanvasRenderingContext2D;
 
-        await renderOverlay(ctx1, frame, 3840, 2160, DEFAULT_OVERLAY_CONFIG);
+        await renderOverlay(ctx1, frame, 7680, 4320, DEFAULT_OVERLAY_CONFIG);
         const createdAfterFirstRender = offscreenCreateCount;
 
-        await renderOverlay(ctx2, frame, 3840, 2160, DEFAULT_OVERLAY_CONFIG);
+        await renderOverlay(ctx2, frame, 7680, 4320, DEFAULT_OVERLAY_CONFIG);
 
         expect((ctx2 as unknown as StubContext).drawImage).toHaveBeenCalledTimes(1);
         expect(offscreenCreateCount).toBeGreaterThan(createdAfterFirstRender);
+    });
+
+    it('should reuse a bounded single-entry cache for repeated 4K renders without redrawing or reallocating', async () => {
+        const frameA: TelemetryFrame = {
+            timeOffset: 120,
+            hr: 147,
+            paceSecondsPerKm: 320,
+            distanceKm: 3.42,
+            elapsedTime: '00:02:00',
+            movingTimeSeconds: 120,
+        };
+        const frameB: TelemetryFrame = {
+            ...frameA,
+            timeOffset: 121,
+            hr: 148,
+            elapsedTime: '00:02:01',
+            movingTimeSeconds: 121,
+        };
+
+        const ctx1 = createStubContext({ id: 'dest-4k-first' }) as unknown as CanvasRenderingContext2D;
+        const ctx2 = createStubContext({ id: 'dest-4k-second' }) as unknown as CanvasRenderingContext2D;
+
+        await renderOverlay(ctx1, frameA, 3840, 2160, DEFAULT_OVERLAY_CONFIG);
+        const createdAfterFirstRender = offscreenCreateCount;
+
+        // Identical second frame on a different destination must hit the 4K single-entry cache (no new scratch canvas)
+        await renderOverlay(ctx2, frameA, 3840, 2160, DEFAULT_OVERLAY_CONFIG);
+        expect(offscreenCreateCount).toBe(createdAfterFirstRender);
+
+        // Changed frame on ctx1 misses cache, but reuses both scratch and cached 4K canvas without allocating
+        await renderOverlay(ctx1, frameB, 3840, 2160, DEFAULT_OVERLAY_CONFIG);
+        expect(offscreenCreateCount).toBe(createdAfterFirstRender);
+        expect((ctx1 as unknown as StubContext).drawImage).toHaveBeenCalledTimes(2);
+        expect((ctx2 as unknown as StubContext).drawImage).toHaveBeenCalledTimes(1);
     });
 
     it('should reuse a bounded single-entry cache for repeated 1080p renders', async () => {

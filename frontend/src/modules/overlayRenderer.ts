@@ -30,7 +30,7 @@ const overlayCache = new Map<string, CachedOverlay>();
 const scratchOverlays = new WeakMap<object, ScratchOverlay>();
 const MAX_CACHE_ENTRIES = 200;
 const MAX_CACHE_PIXELS = 1280 * 720;
-const HIGH_RES_SINGLE_CACHE_MAX_PIXELS = 1920 * 1080;
+const HIGH_RES_SINGLE_CACHE_MAX_PIXELS = 3840 * 2160;
 
 let highResolutionOverlayCache: { key: string; overlay: CachedOverlay } | null = null;
 
@@ -136,32 +136,10 @@ export async function renderOverlay(
         cacheOverlay(cacheKey, overlayCanvas, videoWidth, videoHeight, cacheStrategy);
     }
 
-    // Use WebGPU compositing only when the destination canvas already contains a
-    // base frame. Preview overlays render into a transparent top-layer canvas,
-    // so GPU compositing is unnecessary there and can produce visible blank-frame
-    // flashes while async composition finishes.
-    let composited = false;
-    if (renderContext.destinationHasBaseFrame && WebGPUAdapter.isSupported()) {
-        try {
-            const adapter = WebGPUAdapter.getInstance();
-            if (adapter.isEnabled()) {
-                composited = await adapter.compositeOverlay(
-                    ctx,
-                    overlayCanvas as CanvasImageSource,
-                    videoWidth,
-                    videoHeight,
-                    cacheKey,
-                );
-            }
-        } catch (error) {
-            console.warn('WebGPU compositing failed, falling back to Canvas 2D:', error);
-        }
-    }
-
-    if (!composited) {
-        ctx.drawImage(overlayCanvas as CanvasImageSource, 0, 0);
-    }
-
+    // Composite directly onto the 2D destination canvas. Calling WebGPU here
+    // would force a 2D->GPU->onSubmittedWorkDone()->2D round-trip on every frame,
+    // which stalls the pipeline (especially on iOS WebKit / 4K).
+    ctx.drawImage(overlayCanvas as CanvasImageSource, 0, 0);
 }
 
 function getEffectiveConfig(config: ExtendedOverlayConfig): ExtendedOverlayConfig {
@@ -332,6 +310,25 @@ function cacheOverlay(
         sourceCanvas.height <= 0
     ) return;
 
+    if (strategy === 'high-resolution-single') {
+        const reusable = highResolutionOverlayCache?.overlay.canvas;
+        const cacheCanvas = reusable && reusable.width === width && reusable.height === height
+            ? reusable
+            : createCanvas(width, height);
+        const cacheCtx = getCanvasContext(cacheCanvas);
+        if (!cacheCtx) return;
+
+        if (typeof cacheCtx.clearRect === 'function') {
+            cacheCtx.clearRect(0, 0, width, height);
+        }
+        cacheCtx.drawImage(sourceCanvas as CanvasImageSource, 0, 0);
+        highResolutionOverlayCache = {
+            key,
+            overlay: { canvas: cacheCanvas },
+        };
+        return;
+    }
+
     if (overlayCache.size >= MAX_CACHE_ENTRIES) {
         const firstKey = overlayCache.keys().next().value as string | undefined;
         if (firstKey) overlayCache.delete(firstKey);
@@ -342,15 +339,6 @@ function cacheOverlay(
     if (!cacheCtx) return;
 
     cacheCtx.drawImage(sourceCanvas as CanvasImageSource, 0, 0);
-
-    if (strategy === 'high-resolution-single') {
-        highResolutionOverlayCache = {
-            key,
-            overlay: { canvas: cacheCanvas },
-        };
-        return;
-    }
-
     overlayCache.set(key, { canvas: cacheCanvas });
 }
 

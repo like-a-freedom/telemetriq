@@ -126,15 +126,15 @@ describe('overlayRenderer preview compositing mode', () => {
         expect((ctx as unknown as StubContext).drawImage).toHaveBeenCalledTimes(1);
     });
 
-    it('uses WebGPU compositing when destination already contains a base frame', async () => {
+    it('avoids slow WebGPU 2D-canvas round-trip and composites directly with drawImage even when destination has a base frame', async () => {
         const ctx = createStubContext({ id: 'video-frame' }) as unknown as CanvasRenderingContext2D;
 
         await renderOverlay(ctx, frame, 641, 360, DEFAULT_OVERLAY_CONFIG, {
             destinationHasBaseFrame: true,
         });
 
-        expect(isEnabledMock).toHaveBeenCalled();
-        expect(compositeOverlayMock).toHaveBeenCalledTimes(1);
+        expect(compositeOverlayMock).not.toHaveBeenCalled();
+        expect((ctx as unknown as StubContext).drawImage).toHaveBeenCalledTimes(1);
     });
 });
 
