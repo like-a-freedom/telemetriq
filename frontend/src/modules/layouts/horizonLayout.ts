@@ -8,6 +8,85 @@ import {
     measureTrackedTextWidth,
 } from '../overlayUtils';
 
+const GRADIENT_EASE_END_STOP = 0.75;
+const GRADIENT_EASE_STEPS = 12;
+
+type RgbaTuple = [number, number, number, number];
+
+function parseRgbaColor(color: string): RgbaTuple | null {
+    const trimmed = color.trim().toLowerCase();
+    if (trimmed === 'transparent') return [0, 0, 0, 0];
+
+    const hex = trimmed.match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
+    if (hex) {
+        const value = hex[1]!;
+        if (value.length === 3 || value.length === 4) {
+            const r = Number.parseInt(value[0]! + value[0]!, 16);
+            const g = Number.parseInt(value[1]! + value[1]!, 16);
+            const b = Number.parseInt(value[2]! + value[2]!, 16);
+            const a = value.length === 4 ? Number.parseInt(value[3]! + value[3]!, 16) / 255 : 1;
+            return [r, g, b, a];
+        }
+        const r = Number.parseInt(value.slice(0, 2), 16);
+        const g = Number.parseInt(value.slice(2, 4), 16);
+        const b = Number.parseInt(value.slice(4, 6), 16);
+        const a = value.length === 8 ? Number.parseInt(value.slice(6, 8), 16) / 255 : 1;
+        return [r, g, b, a];
+    }
+
+    const rgb = trimmed.match(
+        /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$/,
+    );
+    if (!rgb) return null;
+    return [
+        clamp(Number(rgb[1]), 0, 255),
+        clamp(Number(rgb[2]), 0, 255),
+        clamp(Number(rgb[3]), 0, 255),
+        rgb[4] === undefined ? 1 : clamp(Number(rgb[4]), 0, 1),
+    ];
+}
+
+function smootherstep(t: number): number {
+    return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function addSmoothGradientStops(
+    gradient: CanvasGradient,
+    startColor: string,
+    endColor: string,
+): void {
+    const start = parseRgbaColor(startColor);
+    const end = parseRgbaColor(endColor);
+    if (!start || !end) {
+        gradient.addColorStop(0, startColor);
+        gradient.addColorStop(GRADIENT_EASE_END_STOP, endColor);
+        gradient.addColorStop(1, endColor);
+        return;
+    }
+
+    // Avoid muddying RGB when fading from a fully transparent color into a tinted one.
+    const startRgb: [number, number, number] = start[3] === 0 ? [end[0], end[1], end[2]] : [start[0], start[1], start[2]];
+    const endRgb: [number, number, number] = end[3] === 0 ? [start[0], start[1], start[2]] : [end[0], end[1], end[2]];
+
+    for (let i = 0; i <= GRADIENT_EASE_STEPS; i += 1) {
+        const t = i / GRADIENT_EASE_STEPS;
+        const offset = t * GRADIENT_EASE_END_STOP;
+        if (i === 0) {
+            gradient.addColorStop(0, startColor);
+        } else if (i === GRADIENT_EASE_STEPS) {
+            gradient.addColorStop(GRADIENT_EASE_END_STOP, endColor);
+        } else {
+            const eased = smootherstep(t);
+            const r = Math.round(startRgb[0] + (endRgb[0] - startRgb[0]) * eased);
+            const g = Math.round(startRgb[1] + (endRgb[1] - startRgb[1]) * eased);
+            const b = Math.round(startRgb[2] + (endRgb[2] - startRgb[2]) * eased);
+            const a = Number((start[3] + (end[3] - start[3]) * eased).toFixed(4));
+            gradient.addColorStop(offset, `rgba(${r},${g},${b},${a})`);
+        }
+    }
+    gradient.addColorStop(1, endColor);
+}
+
 /** A bottom strip with balanced rows for dense portrait configurations. */
 export function renderHorizonLayout(
     ctx: OverlayContext2D,
@@ -74,9 +153,8 @@ export function renderHorizonLayout(
     const contentHeight = labelSize + valueSize + unitSize + labelGap + gap;
     const totalHeight = rows * contentHeight + (rows - 1) * rowGap;
     const top = h - padding - totalHeight;
-    // Keep the backdrop anchored above the top row while restoring the original
-    // 0 -> 0.5 -> 1 opacity ramp so top rows stay translucent instead of hitting
-    // full darkness above the text.
+    // Keep the backdrop anchored above the top row and ease with C2 smootherstep
+    // so both the top edge and bottom transition blend softly without banding.
     const topBackdropPadding = Math.max(padding * 0.65, shortSide * 0.025);
     const solidStartY = Math.max(0, top - topBackdropPadding);
     const fadeHeight = Math.max(shortSide * 0.16, totalHeight * 0.35);
@@ -89,9 +167,7 @@ export function renderHorizonLayout(
         const gradient = ctx.createLinearGradient(0, backgroundTop, 0, h);
         const startColor = config.gradientStartColor || 'rgba(0,0,0,0)';
         const endColor = config.gradientEndColor || 'rgba(0,0,0,0.9)';
-        gradient.addColorStop(0, startColor);
-        gradient.addColorStop(0.5, endColor);
-        gradient.addColorStop(1, endColor);
+        addSmoothGradientStops(gradient, startColor, endColor);
         ctx.fillStyle = gradient;
     } else {
         ctx.fillStyle = config.backgroundColor || '#000000';

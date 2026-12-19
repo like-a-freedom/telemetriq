@@ -95,15 +95,24 @@ describe('Horizon Layout', () => {
         // The gradient object is what actually paints the backdrop.
         expect(fillStyleAtFillRect).toBe(gradient);
         const stops = gradient.addColorStop.mock.calls;
-        expect(stops).toHaveLength(3);
+        expect(stops.length).toBeGreaterThan(3);
         expect(stops[0]).toEqual([0, 'rgba(0,0,0,0)']);
-        expect(stops[1]).toEqual([0.5, 'rgba(0,0,0,0.9)']);
-        expect(stops[2]).toEqual([1, 'rgba(0,0,0,0.9)']);
+        expect(stops[stops.length - 2]).toEqual([0.75, 'rgba(0,0,0,0.9)']);
+        expect(stops[stops.length - 1]).toEqual([1, 'rgba(0,0,0,0.9)']);
+        // Smootherstep ease-in keeps the top edge gentle (well below linear slope).
+        const alphaAt = (stop: [number, string]) => Number(stop[1].match(/,([0-9.]+)\)$/)?.[1] ?? '0');
+        const firstInterior = stops[1]!;
+        expect(alphaAt(firstInterior)).toBeLessThan((firstInterior[0] / 0.75) * 0.9 * 0.25);
+        // Stops increase monotonically and stay strictly below full darkness until the end of the ramp.
+        for (let i = 1; i < stops.length - 2; i += 1) {
+            expect(alphaAt(stops[i]!)).toBeGreaterThanOrEqual(alphaAt(stops[i - 1]!));
+            expect(alphaAt(stops[i]!)).toBeLessThan(0.9);
+        }
         const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
         expect(y0).toBeLessThan(minTextY);
     });
 
-    it('keeps the backdrop anchored above every row with the original 0.5 opacity ramp', () => {
+    it('keeps the backdrop anchored above every row with a soft smootherstep fade', () => {
         const metrics: MetricItem[] = [
             { label: 'Pace', value: '5:14', unit: 'min/km' },
             { label: 'Heart Rate', value: '162', unit: 'bpm' },
@@ -121,10 +130,11 @@ describe('Horizon Layout', () => {
             renderHorizonLayout(mockCtx as any, metrics, w, h, { ...baseConfig, ...overrides });
             const gradient = mockCtx.createLinearGradient.mock.results[0]!.value;
             const [, y0, , y1] = mockCtx.createLinearGradient.mock.calls[0]!;
+            const stops = gradient.addColorStop.mock.calls;
             const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
             expect(y0).toBeLessThan(minTextY);
             expect(y1).toBe(h);
-            expect(gradient.addColorStop.mock.calls[1]![0]).toBe(0.5);
+            expect(stops[stops.length - 2]![0]).toBe(0.75);
         }
 
         // Solid backdrop mode starts right above the top row rather than adding a fade gap.
