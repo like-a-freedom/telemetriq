@@ -16,8 +16,14 @@ class MockStreamTarget {
 }
 class MockMp4OutputFormat { }
 
+const mockVideoSourceCodecs: string[] = [];
+const mockAddVideoTrack = vi.fn();
+
 class MockEncodedVideoPacketSource {
     add = vi.fn().mockResolvedValue(undefined);
+    constructor(codec: string) {
+        mockVideoSourceCodecs.push(codec);
+    }
 }
 
 class MockEncodedAudioPacketSource {
@@ -28,7 +34,7 @@ class MockOutput {
     target: { buffer: ArrayBuffer | null } = { buffer: new Uint8Array([1, 2, 3, 4, 5]).buffer };
     start = vi.fn().mockResolvedValue(undefined);
     finalize = vi.fn().mockResolvedValue(undefined);
-    addVideoTrack = vi.fn();
+    addVideoTrack = mockAddVideoTrack;
     addAudioTrack = vi.fn();
 }
 
@@ -266,6 +272,49 @@ describe('muxer', () => {
                     configurable: true,
                 });
             }
+        });
+
+        it('omits fixed frameRate and uses encoded output codec in both muxers', async () => {
+            mockVideoSourceCodecs.length = 0;
+            mockAddVideoTrack.mockClear();
+            const hevcSource = {
+                ...mockDemuxed,
+                videoTrack: { ...mockDemuxed.videoTrack, codec: 'hvc1.2.4.L153.B0' },
+            };
+            const avcMeta = { ...mockVideoMeta, codec: 'avc1.64002A' };
+
+            const buffered = await muxer.muxMp4(
+                hevcSource,
+                [new MockEncodedVideoChunk({ type: 'key', timestamp: 0, duration: 1_000, data: new Uint8Array([1]) })],
+                { codec: 'avc1.640034', codedWidth: 1920, codedHeight: 1080 },
+                avcMeta,
+            );
+            expect(buffered.size).toBeGreaterThan(0);
+            expect(mockVideoSourceCodecs).toEqual(['avc']);
+            expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
+            expect(mockAddVideoTrack.mock.calls[0]).toHaveLength(1);
+
+            mockVideoSourceCodecs.length = 0;
+            mockAddVideoTrack.mockClear();
+            await muxer.startStreamingMuxSession(
+                hevcSource,
+                avcMeta,
+                new AbortController().signal,
+            );
+            expect(mockVideoSourceCodecs).toEqual(['avc']);
+            expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
+            expect(mockAddVideoTrack.mock.calls[0]).toHaveLength(1);
+
+            mockVideoSourceCodecs.length = 0;
+            mockAddVideoTrack.mockClear();
+            await muxer.startStreamingMuxSession(
+                hevcSource,
+                { ...avcMeta, codec: '' },
+                new AbortController().signal,
+            );
+            expect(mockVideoSourceCodecs).toEqual(['hevc']);
+            expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
+            expect(mockAddVideoTrack.mock.calls[0]).toHaveLength(1);
         });
     });
 });

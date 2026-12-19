@@ -166,6 +166,39 @@ describe('ffmpeg-utils', () => {
 
         expect(result.type).toBe('video/mp4');
         expect(ffmpeg.exec).toHaveBeenCalledWith(['-i', 'input.mp4', '-c', 'copy', '-map_metadata', '-1', 'output.mp4']);
+        expect(ffmpeg.terminate).toHaveBeenCalledTimes(1);
+    });
+
+    it('remuxWithFfmpeg terminates and throws on non-zero exit status', async () => {
+        const ffmpeg = createFfmpegMock();
+        ffmpeg.load.mockResolvedValue(undefined);
+        ffmpeg.writeFile.mockResolvedValue(undefined);
+        ffmpeg.exec.mockResolvedValue(1);
+
+        await expect(remuxWithFfmpeg(new Blob([new Uint8Array([1])], { type: 'video/mp4' }), {
+            ffmpegFactory: () => ffmpeg as unknown as any,
+            coreDeps: {
+                fetchFn: vi.fn().mockRejectedValue(new Error()),
+                toBlobUrlFn: vi.fn().mockResolvedValue('blob:core'),
+            },
+        })).rejects.toThrow(/status 1/);
+        expect(ffmpeg.terminate).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips threaded transcode when hardwareConcurrency is missing or 1', async () => {
+        vi.stubGlobal('crossOriginIsolated', true);
+        vi.stubGlobal('navigator', {});
+        const ffmpeg = createFfmpegMock();
+        ffmpeg.readFile.mockResolvedValue(new Uint8Array([1]));
+
+        await transcodeWithForcedKeyframes(new File(['x'], 'clip.mp4'), { fps: 30, duration: 1 },
+            { gopSize: 30 }, {
+                ffmpegFactory: () => ffmpeg as any,
+                coreDeps: { fetchFn: vi.fn().mockRejectedValue(new Error()), toBlobUrlFn: vi.fn().mockResolvedValue('blob:core') },
+            });
+        expect(ffmpeg.load).toHaveBeenCalledTimes(1);
+        expect(ffmpeg.load.mock.calls[0]![0]).not.toHaveProperty('workerURL');
+        expect(ffmpeg.terminate).toHaveBeenCalledTimes(1);
     });
 
     it('transcodeWithForcedKeyframes should retry with audio re-encode', async () => {

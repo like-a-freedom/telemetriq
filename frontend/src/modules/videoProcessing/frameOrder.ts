@@ -10,10 +10,26 @@ export function createFrameOrder(samples: Mp4Sample[], emit: (frame: VideoFrame)
 
     function drain(force: boolean) {
         // A missing decoder output must not pin an entire movie in GPU memory.
-        while (pending.length && (force || pending.length > 8 || pending[0].timestamp <= timestamps[next])) {
+        while (pending.length) {
+            const expected = timestamps[next];
+            if (!force && pending.length <= 8 && expected !== undefined && pending[0]!.timestamp > expected) {
+                break;
+            }
             const frame = pending.shift()!;
-            while (next < timestamps.length && timestamps[next] < frame.timestamp) next++;
-            if (timestamps[next] === frame.timestamp) next++;
+            const ts = frame.timestamp;
+            if (Number.isFinite(ts)) {
+                while (next < timestamps.length && timestamps[next]! < ts) next++;
+                if (next < timestamps.length && timestamps[next] === ts) {
+                    next++;
+                } else if (
+                    next < timestamps.length
+                    && timestamps[next]! - ts === 1
+                    && (next + 1 >= timestamps.length || timestamps[next + 1]! - timestamps[next]! > 2)
+                ) {
+                    // Absorb 1 us decoder rounding down (e.g. floor vs round) without stalling.
+                    next++;
+                }
+            }
             emit(frame);
         }
     }
@@ -21,7 +37,13 @@ export function createFrameOrder(samples: Mp4Sample[], emit: (frame: VideoFrame)
     return {
         push(frame: VideoFrame) {
             pending.push(frame);
-            if (pending.length > 1) pending.sort((a, b) => a.timestamp - b.timestamp);
+            if (pending.length > 1) {
+                pending.sort((a, b) => {
+                    const ta = Number.isFinite(a.timestamp) ? a.timestamp : 0;
+                    const tb = Number.isFinite(b.timestamp) ? b.timestamp : 0;
+                    return ta - tb;
+                });
+            }
             drain(false);
         },
         flush() { drain(true); },

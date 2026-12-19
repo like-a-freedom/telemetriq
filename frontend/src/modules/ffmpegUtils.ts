@@ -120,22 +120,26 @@ export function createFfmpegInstance(factory: FfmpegFactory = () => new FFmpeg()
  */
 export async function remuxWithFfmpeg(inputBlob: Blob, deps: RuntimeDeps = {}): Promise<Blob> {
     const ffmpeg = createFfmpegInstance(deps.ffmpegFactory);
+    try {
+        const loadError = await loadFfmpegCore(ffmpeg, DEFAULT_CORE_CANDIDATES, deps.coreDeps);
+        if (loadError) throw loadError;
 
-    const loadError = await loadFfmpegCore(ffmpeg, DEFAULT_CORE_CANDIDATES, deps.coreDeps);
-    if (loadError) throw loadError;
+        const inputData = new Uint8Array(await inputBlob.arrayBuffer());
+        await ffmpeg.writeFile('input.mp4', inputData);
 
-    const inputData = new Uint8Array(await inputBlob.arrayBuffer());
-    await ffmpeg.writeFile('input.mp4', inputData);
+        // -map_metadata -1 strips metadata and rewrites container atoms
+        const status = await ffmpeg.exec(['-i', 'input.mp4', '-c', 'copy', '-map_metadata', '-1', 'output.mp4']);
+        if (status) throw new ProcessingError(`FFmpeg remux exited with status ${status}`);
 
-    // -map_metadata -1 strips metadata and rewrites container atoms
-    await ffmpeg.exec(['-i', 'input.mp4', '-c', 'copy', '-map_metadata', '-1', 'output.mp4']);
+        const output = await ffmpeg.readFile('output.mp4');
+        const outputData = output instanceof Uint8Array
+            ? output
+            : new Uint8Array(output as unknown as ArrayBuffer);
 
-    const output = await ffmpeg.readFile('output.mp4');
-    const outputData = output instanceof Uint8Array
-        ? output
-        : new Uint8Array(output as unknown as ArrayBuffer);
-
-    return new Blob([outputData.slice().buffer], { type: 'video/mp4' });
+        return new Blob([outputData.slice().buffer], { type: 'video/mp4' });
+    } finally {
+        ffmpeg.terminate();
+    }
 }
 
 /** Transcode options for FFmpeg */
@@ -153,15 +157,16 @@ export async function transcodeWithForcedKeyframes(
     options: TranscodeOptions,
     deps: RuntimeDeps = {},
 ): Promise<File> {
-    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
-        && navigator.hardwareConcurrency >= 2) {
+    const concurrency = globalThis.navigator?.hardwareConcurrency ?? 0;
+    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined' && concurrency >= 2) {
         const ffmpeg = createFfmpegInstance(deps.ffmpegFactory);
         // Emscripten starts classic workers. Vite's dev transform would inject ESM imports.
         const workerURL = URL.createObjectURL(new Blob([threadScript], { type: 'text/javascript' }));
         try {
-            const absolute = (url: string) => new URL(url, globalThis.location.href).href;
+            const baseHref = globalThis.location?.href ?? 'http://localhost/';
+            const absolute = (url: string) => new URL(url, baseHref).href;
             await ffmpeg.load({ coreURL: absolute(coreURL), wasmURL: absolute(wasmURL), workerURL });
-            const count = Math.min(4, navigator.hardwareConcurrency);
+            const count = Math.min(4, concurrency);
             return await runWithKeyframes(ffmpeg, file, options, ['-threads', String(count)]);
         } catch (error) {
             console.warn('[ffmpeg] Threaded transcode failed, retrying single-threaded', error);

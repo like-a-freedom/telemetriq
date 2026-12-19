@@ -327,14 +327,21 @@ export class VideoProcessor {
         const processingState = this.initializeProcessingState(params, processingProfile);
 
         const { encoder, encodeMeta } = await this.setupEncoder(params, processingState);
-        const { decoder, inFlightGate, order } = await this.setupDecoder(
-            params,
-            processingState,
-            encoder,
-            encodeMeta,
-            canvas,
-            processingProfile.maxInFlightFrameTasks,
-        );
+        let setupResult: { decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> };
+        try {
+            setupResult = await this.setupDecoder(
+                params,
+                processingState,
+                encoder,
+                encodeMeta,
+                canvas,
+                processingProfile.maxInFlightFrameTasks,
+            );
+        } catch (error) {
+            closeCodec(encoder, 'VideoEncoder');
+            throw error;
+        }
+        const { decoder, inFlightGate, order } = setupResult;
 
         await this.activeProfiler.measure('processing', async () => {
             await this.decodeAllFrames(params, decoder, processingState, inFlightGate, encoder, processingProfile, order);
@@ -611,7 +618,7 @@ export class VideoProcessor {
             await streamingMuxSession.flushVideoQueue();
             return streamingMuxSession.finalize(
                 demuxed.audioSamples,
-                demuxed.audioTrack?.decoderConfig ?? (encoderDecoderConfig as AudioDecoderConfig | undefined),
+                demuxed.audioTrack?.decoderConfig,
                 (percent) => reportMuxProgress.report(percent, framesProcessed),
             );
         }

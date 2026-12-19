@@ -34,9 +34,13 @@ const HARDWARE_PREFERENCE_ORDER: readonly HardwareAcceleration[] = [
 // retain the source-first policy, as on other engines.
 function preferSafariAvc(): boolean {
     const ua = globalThis.navigator?.userAgent ?? '';
-    const version = /Version\/(\d+)\.(\d+)/.exec(ua);
-    if (!version || !ua.includes('Safari/') || !ua.includes('AppleWebKit/')) return false;
-    return Number(version[1]) > 27 || (Number(version[1]) === 27 && Number(version[2]) >= 2);
+    if (!ua.includes('Safari/') || !ua.includes('AppleWebKit/')) return false;
+    if (/Chrome|Chromium|Edg|OPR|Firefox|FxiOS|CriOS|EdgiOS|SamsungBrowser|Android/i.test(ua)) return false;
+    const version = /Version\/(\d+)(?:\.(\d+))?/.exec(ua);
+    if (!version) return false;
+    const major = Number(version[1]);
+    const minor = Number(version[2] ?? 0);
+    return major > 27 || (major === 27 && minor >= 2);
 }
 
 export function createVideoCodecManager(): VideoCodecManager {
@@ -67,7 +71,12 @@ export function createVideoCodecManager(): VideoCodecManager {
             } catch {
                 delete decoderConfig.hardwareAcceleration;
             }
-            decoder.configure(decoderConfig);
+            try {
+                decoder.configure(decoderConfig);
+            } catch (error) {
+                decoder.close();
+                throw error;
+            }
             return decoder;
         },
 
@@ -139,9 +148,13 @@ export function createVideoCodecManager(): VideoCodecManager {
                         latencyMode: 'quality',
                         bitrate: avcBitrate,
                     };
-                    if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
-                        safariAvc = true;
-                        return candidate;
+                    try {
+                        if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
+                            safariAvc = true;
+                            return candidate;
+                        }
+                    } catch {
+                        // Fall through to standard candidate selection.
                     }
                 }
 
@@ -152,9 +165,13 @@ export function createVideoCodecManager(): VideoCodecManager {
                             codec,
                             hardwareAcceleration,
                         };
-                        const support = await VideoEncoder.isConfigSupported(candidate);
-                        if (support.supported) {
-                            return candidate;
+                        try {
+                            const support = await VideoEncoder.isConfigSupported(candidate);
+                            if (support.supported) {
+                                return candidate;
+                            }
+                        } catch {
+                            // Try next candidate.
                         }
                     }
                 }
@@ -171,7 +188,12 @@ export function createVideoCodecManager(): VideoCodecManager {
             }
 
             encodeMeta.codec = supportedConfig.codec;
-            encoder.configure(supportedConfig);
+            try {
+                encoder.configure(supportedConfig);
+            } catch (error) {
+                encoder.close();
+                throw error;
+            }
             return { encoder, encodeMeta };
         },
     };

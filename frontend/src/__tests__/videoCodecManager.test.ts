@@ -58,6 +58,90 @@ describe('video-codec-manager', () => {
                 ...(expected.startsWith('avc') ? { bitrateMode: 'variable', latencyMode: 'quality', bitrate: 22_500_000 } : {}),
             }));
         });
+
+        it('excludes spoofed non-Safari UAs and supports integer Safari major versions', async () => {
+            const check = async (ua: string) => {
+                vi.stubGlobal('navigator', { userAgent: ua });
+                const configure = vi.fn();
+                vi.stubGlobal('VideoEncoder', class {
+                    static isConfigSupported = async () => ({ supported: true });
+                    configure = configure;
+                });
+                const input = { ...mockVideoMeta, fps: 60, codec: 'hvc1.2.4.L153.B0' };
+                const { encodeMeta } = await manager.createEncoder(input, input.codec, vi.fn(), vi.fn());
+                return encodeMeta.codec;
+            };
+
+            expect(await check('Mozilla/5.0 AppleWebKit/605.1.15 Version/27.2 Chrome/150.0 Safari/605.1.15')).toBe('hvc1.1.6.L153.B0');
+            expect(await check('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Version/27.2 Safari/537.36')).toBe('hvc1.1.6.L153.B0');
+            expect(await check('Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15 Version/28 Safari/605.1.15')).toBe('avc1.64002A');
+        });
+
+        it('patches implicit fullRange metadata only for Safari AVC exports', async () => {
+            vi.stubGlobal('navigator', { userAgent: 'iPhone AppleWebKit/605.1.15 Version/27.2 Mobile Safari/604.1' });
+            let capturedOutput: ((chunk: EncodedVideoChunk, metadata?: EncodedVideoChunkMetadata) => void) | undefined;
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                constructor(init: VideoEncoderInit) {
+                    capturedOutput = init.output;
+                }
+                configure() {}
+            });
+            const onChunk = vi.fn();
+            const input = { ...mockVideoMeta, fps: 60, codec: 'hvc1.2.4.L153.B0' };
+            await manager.createEncoder(input, input.codec, onChunk, vi.fn());
+
+            const implicitSps = Uint8Array.from(
+                '01640034ffe1000b27640034ac56806c01819001000428ee3cb0fdf8f800'.match(/../g)!.map(h => parseInt(h, 16)),
+            );
+            const dummyChunk = {} as EncodedVideoChunk;
+            capturedOutput?.(dummyChunk, {
+                decoderConfig: { codec: 'avc1.64002A', description: implicitSps, colorSpace: { fullRange: true } },
+            });
+            expect(onChunk.mock.calls[0]![1]?.decoderConfig?.colorSpace?.fullRange).toBe(false);
+
+            capturedOutput?.(dummyChunk, {
+                decoderConfig: { codec: 'avc1.64002A', description: implicitSps, colorSpace: { fullRange: false } },
+            });
+            expect(onChunk.mock.calls[1]![1]?.decoderConfig?.colorSpace?.fullRange).toBe(false);
+        });
+
+        it('falls back gracefully and closes encoder when isConfigSupported or configure throws', async () => {
+            vi.stubGlobal('navigator', { userAgent: 'iPhone AppleWebKit/605.1.15 Version/27.2 Mobile Safari/604.1' });
+            const close = vi.fn();
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async (c: VideoEncoderConfig) => {
+                    if (c.bitrateMode === 'variable') throw new Error('unsupported option');
+                    return { supported: c.codec === 'hvc1.1.6.L153.B0' };
+                };
+                configure() {}
+                close = close;
+            });
+            const input = { ...mockVideoMeta, fps: 60, codec: 'hvc1.2.4.L153.B0' };
+            const { encodeMeta } = await manager.createEncoder(input, input.codec, vi.fn(), vi.fn());
+            expect(encodeMeta.codec).toBe('hvc1.1.6.L153.B0');
+            expect(close).not.toHaveBeenCalled();
+
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                configure() { throw new Error('configure boom'); }
+                close = close;
+            });
+            await expect(manager.createEncoder(input, input.codec, vi.fn(), vi.fn())).rejects.toThrow('configure boom');
+            expect(close).toHaveBeenCalledTimes(1);
+        });
+
+        it('closes decoder if configure throws', async () => {
+            const close = vi.fn();
+            vi.stubGlobal('VideoDecoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                configure() { throw new Error('decode configure boom'); }
+                close = close;
+            });
+            await expect(manager.createDecoder('avc1.64001e', undefined, vi.fn(), vi.fn()))
+                .rejects.toThrow('decode configure boom');
+            expect(close).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('createDecoder', () => {

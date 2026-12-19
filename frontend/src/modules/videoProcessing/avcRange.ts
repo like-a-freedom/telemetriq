@@ -7,14 +7,21 @@ export function hasImplicitAvcRange(description: AllowSharedBufferSource | undef
     const bytes = ArrayBuffer.isView(description)
         ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength)
         : new Uint8Array(description);
+    if (bytes.length < 13) return false;
     if (bytes[0] !== 1 || (bytes[5] & 31) !== 1 || (bytes[8] & 31) !== 7 || bytes[9] !== 100) return false;
     const end = 8 + bytes[6] * 256 + bytes[7];
     if (end > bytes.length || end <= 12) return false;
-    // Remove emulation prevention bytes before reading the SPS payload.
+    // Remove emulation prevention bytes (00 00 03) per H.264 7.3.1 across the RBSP.
     const payload: number[] = [];
-    for (let i = 12; i < end; i++) {
-        if (bytes[i] === 3 && bytes[i - 1] === 0 && bytes[i - 2] === 0) continue;
-        payload.push(bytes[i]);
+    let zeroRun = 0;
+    for (let i = 9; i < end; i++) {
+        const byte = bytes[i];
+        if (zeroRun >= 2 && byte === 3) {
+            zeroRun = 0;
+            continue;
+        }
+        zeroRun = byte === 0 ? zeroRun + 1 : 0;
+        if (i >= 12) payload.push(byte);
     }
     let bit = 0;
     function readBit(): number {
@@ -50,7 +57,13 @@ export function hasImplicitAvcRange(description: AllowSharedBufferSource | undef
         if (readBit()) {
             for (let i = 0; i < 4; i++) unsignedGolomb(); // cropping offsets
         }
-        return readBit() === 0 && readBit() === 1; // no VUI, then rbsp_stop_one_bit
+        if (readBit() !== 0 || readBit() !== 1) return false; // no VUI, then rbsp_stop_one_bit
+        const remaining = payload.length * 8 - bit;
+        if (remaining >= 8) return false; // unexpected trailing bytes
+        for (let i = 0; i < remaining; i++) {
+            if (readBit() !== 0) return false; // rbsp_alignment_zero_bit
+        }
+        return true;
     } catch {
         return false;
     }

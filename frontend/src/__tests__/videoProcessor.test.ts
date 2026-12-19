@@ -42,7 +42,7 @@ vi.mock('../modules/muxer', () => ({
 
 vi.mock('../modules/videoProcessing/codecManager', () => ({
     createVideoCodecManager: vi.fn(() => ({
-        createDecoder: vi.fn().mockReturnValue({
+        createDecoder: vi.fn().mockResolvedValue({
             state: 'configured',
             decode: vi.fn(),
             flush: vi.fn().mockResolvedValue(undefined),
@@ -254,7 +254,7 @@ describe('VideoProcessor', () => {
         const codecModule = await import('../modules/videoProcessing/codecManager');
         let createDecoderCall = 0;
         vi.mocked(codecModule.createVideoCodecManager).mockImplementation(() => ({
-            createDecoder: (_codec: string, _description: any, _onFrame: any, onError: any) => {
+            createDecoder: async (_codec: string, _description: any, _onFrame: any, onError: any) => {
                 createDecoderCall++;
                 if (createDecoderCall === 1) {
                     return {
@@ -403,5 +403,93 @@ describe('VideoProcessor', () => {
         await processor.process();
 
         expect(ffmpegModule.remuxWithFfmpeg).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes encoder when decoder setup fails', async () => {
+        const encoderClose = vi.fn();
+        const codecModule = await import('../modules/videoProcessing/codecManager');
+        vi.mocked(codecModule.createVideoCodecManager).mockImplementationOnce(() => ({
+            createDecoder: vi.fn().mockRejectedValue(new Error('decoder setup failed')),
+            isVideoTrackDecodable: vi.fn().mockResolvedValue(true),
+            createEncoder: vi.fn().mockResolvedValue({
+                encoder: {
+                    state: 'configured',
+                    encode: vi.fn(),
+                    flush: vi.fn().mockResolvedValue(undefined),
+                    close: encoderClose,
+                },
+                encodeMeta: createMockVideoMeta(),
+            }),
+        } as any));
+
+        const processor = new VideoProcessor({
+            videoFile: new File([], 'test.mp4'),
+            videoMeta: createMockVideoMeta(),
+            telemetryFrames: [],
+            syncOffsetSeconds: 0,
+        });
+
+        await expect(processor.process()).rejects.toThrow('decoder setup failed');
+        expect(encoderClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not pass video decoderConfig as audio decoderConfig when finalizing streaming mux', async () => {
+        const finalize = vi.fn().mockResolvedValue(new Blob([new Uint8Array([8])], { type: 'video/mp4' }));
+        const muxerModule = await import('../modules/muxer');
+        vi.mocked(muxerModule.createMuxer).mockImplementationOnce(() => ({
+            muxMp4: vi.fn(),
+            startStreamingMuxSession: vi.fn().mockResolvedValue({
+                enqueueVideoChunk: vi.fn(),
+                flushVideoQueue: vi.fn().mockResolvedValue(undefined),
+                finalize,
+                opfsAvailable: true,
+            }),
+        }) as any);
+
+        const demuxerModule = await import('../modules/demuxer');
+        vi.mocked(demuxerModule.createDemuxer).mockImplementationOnce(() => ({
+            demux: vi.fn(),
+            demuxWithFallback: vi.fn().mockResolvedValue({
+                videoTrack: { id: 1, codec: 'avc1.640028', codecName: 'avc1', timescale: 1_000_000 },
+                audioTrack: { id: 2, codec: 'mp4a.40.2', codecName: 'aac', timescale: 48000 },
+                videoSamples: createMockVideoSamples(2000),
+                audioSamples: [],
+            }),
+        }) as any);
+
+        const codecModule = await import('../modules/videoProcessing/codecManager');
+        vi.mocked(codecModule.createVideoCodecManager).mockImplementationOnce(() => ({
+            createDecoder: vi.fn().mockResolvedValue({
+                state: 'configured',
+                decode: vi.fn(),
+                flush: vi.fn().mockResolvedValue(undefined),
+                close: vi.fn(),
+            }),
+            isVideoTrackDecodable: vi.fn().mockResolvedValue(true),
+            createEncoder: vi.fn().mockImplementation(async (_meta, _src, onChunk) => {
+                return {
+                    encoder: {
+                        state: 'configured',
+                        encode: vi.fn(),
+                        flush: async () => {
+                            onChunk({}, { decoderConfig: { codec: 'avc1.64002A', codedWidth: 1920, codedHeight: 1080 } });
+                        },
+                        close: vi.fn(),
+                    },
+                    encodeMeta: createMockVideoMeta({ codec: 'avc1.64002A' }),
+                };
+            }),
+        }) as any);
+
+        const processor = new VideoProcessor({
+            videoFile: new File([], 'long.mp4'),
+            videoMeta: createMockVideoMeta(),
+            telemetryFrames: [],
+            syncOffsetSeconds: 0,
+        });
+
+        await processor.process();
+        expect(finalize).toHaveBeenCalledTimes(1);
+        expect(finalize.mock.calls[0]![1]).toBeUndefined();
     });
 });
