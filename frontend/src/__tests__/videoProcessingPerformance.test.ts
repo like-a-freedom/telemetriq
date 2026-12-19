@@ -9,6 +9,9 @@ import {
 import { createVideoProcessingProfiler } from '../modules/videoProcessing/profiler';
 import { createDemuxer } from '../modules/demuxer';
 import { renderOverlay, DEFAULT_OVERLAY_CONFIG } from '../modules/overlayRenderer';
+import { renderLFrameLayout } from '../modules/layouts/lframeLayout';
+import { createFrameOrder } from '../modules/videoProcessing/frameOrder';
+import { hasImplicitAvcRange } from '../modules/videoProcessing/avcRange';
 import type { TelemetryFrame, VideoProcessingProfile } from '../core/types';
 
 type StubContext = {
@@ -30,6 +33,7 @@ type StubContext = {
     save: ReturnType<typeof vi.fn>;
     restore: ReturnType<typeof vi.fn>;
     fillText: ReturnType<typeof vi.fn>;
+    strokeText: ReturnType<typeof vi.fn>;
     fillRect: ReturnType<typeof vi.fn>;
     drawImage: ReturnType<typeof vi.fn>;
     stroke: ReturnType<typeof vi.fn>;
@@ -70,6 +74,7 @@ function createStubContext(canvasRef: unknown): StubContext {
         save: vi.fn(),
         restore: vi.fn(),
         fillText: vi.fn(),
+        strokeText: vi.fn(),
         fillRect: vi.fn(),
         drawImage: vi.fn(),
         stroke: vi.fn(),
@@ -271,5 +276,122 @@ describe('video processing performance harness', () => {
         // Cache reuse eliminates one-time setup cost, but variance across
         // machines / CI load makes tight timing bounds unreliable.
         expect(warmMeasurement.durationMs).toBeLessThan(coldMeasurement.durationMs * 2.5);
+    });
+
+    it('reorders 10,000 B-frames with bounded latency and memory', async () => {
+        const total = 10_000;
+        // Realistic GOP-4 B-frame decode pattern: [0, 3, 1, 2, 4, 7, 5, 6, ...].
+        const decodeCts = Array.from({ length: total }, (_, idx) => {
+            const base = Math.floor(idx / 4) * 4;
+            const offset = idx % 4;
+            if (offset === 0) return base;
+            if (offset === 1) return base + 3;
+            return base + offset - 1;
+        });
+        const samples = decodeCts.map((cts) => ({
+            cts,
+            dts: 0,
+            timescale: 60,
+            duration: 1,
+            data: new ArrayBuffer(0),
+            is_rap: cts % 4 === 0,
+        }));
+
+        const measurement = await runMeasuredPhase('frame-order-10k-bframes', () => {
+            let emitted = 0;
+            let lastTs = -1;
+            let maxInFlight = 0;
+            let pushed = 0;
+            const order = createFrameOrder(samples, (frame) => {
+                if (frame.timestamp < lastTs) {
+                    throw new Error(`Out-of-order frame emitted: ${frame.timestamp} < ${lastTs}`);
+                }
+                lastTs = frame.timestamp;
+                emitted += 1;
+            });
+            for (const cts of decodeCts) {
+                pushed += 1;
+                order.push({
+                    timestamp: Math.round((cts / 60) * 1_000_000),
+                    close: () => { },
+                } as unknown as VideoFrame);
+                const inFlight = pushed - emitted;
+                if (inFlight > maxInFlight) maxInFlight = inFlight;
+            }
+            order.flush();
+            return { emitted, maxInFlight };
+        });
+
+        console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(3)}ms (maxInFlight=${measurement.result.maxInFlight})\n`);
+        expect(measurement.result.emitted).toBe(total);
+        expect(measurement.result.maxInFlight).toBeLessThanOrEqual(8);
+        expect(measurement.durationMs).toBeLessThan(1_000);
+    });
+
+    it('parses 10,000 Safari AVC SPS descriptors quickly', async () => {
+        const implicitSps = Uint8Array.from(
+            '01640034ffe1000b27640034ac56806c01819001000428ee3cb0fdf8f800'.match(/../g)!.map((h) => parseInt(h, 16)),
+        );
+        const explicitVuiSps = Uint8Array.from(
+            '01640034ffe1000b27640034ac56806c0181b0'.match(/../g)!.map((h) => parseInt(h, 16)),
+        );
+
+        const measurement = await runMeasuredPhase('avc-range-sps-10k', () => {
+            let implicitCount = 0;
+            for (let i = 0; i < 10_000; i++) {
+                if (hasImplicitAvcRange(i % 2 === 0 ? implicitSps : explicitVuiSps)) {
+                    implicitCount += 1;
+                }
+            }
+            return implicitCount;
+        });
+
+        console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(3)}ms\n`);
+        expect(measurement.result).toBe(5_000);
+        expect(measurement.durationMs).toBeLessThan(500);
+    });
+
+    it('renders 300 LFrame overlay frames with bounded text measurements', async () => {
+        const metrics = [
+            { label: 'Pace', value: '5:14', unit: 'min/km' },
+            { label: 'Heart Rate', value: '162', unit: 'bpm' },
+            { label: 'Distance', value: '10.2', unit: 'km' },
+            { label: 'Time', value: '00:53:22', unit: '' },
+            { label: 'Power', value: '285', unit: 'W' },
+        ];
+        const config = { ...DEFAULT_OVERLAY_CONFIG, templateId: 'l-frame', layoutMode: 'corner-frame' as const, textShadow: true };
+        const ctx = createStubContext({ id: 'lframe-perf' });
+        const frame = createBenchmarkFrame(10);
+
+        const measurement = await runMeasuredPhase('lframe-render-x300', () => {
+            for (let i = 0; i < 300; i++) {
+                const w = i % 2 === 0 ? 1920 : 320;
+                const h = i % 2 === 0 ? 1080 : 180;
+                renderLFrameLayout(ctx as unknown as CanvasRenderingContext2D, metrics, frame, w, h, config);
+            }
+            return ctx.measureText.mock.calls.length;
+        });
+
+        console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(3)}ms (measureText=${measurement.result})\n`);
+        expect(measurement.durationMs).toBeLessThan(1_000);
+        // Per frame: 5 metrics x ~35 label chars across fit/refit/draw + values/units stays well under 250 calls/frame.
+        expect(measurement.result / 300).toBeLessThan(250);
+    });
+
+    it('reuses the 4K single-entry overlay cache without re-drawing identical frames', async () => {
+        const frame = createBenchmarkFrame(42);
+        const config = { ...DEFAULT_OVERLAY_CONFIG, templateId: 'l-frame', layoutMode: 'corner-frame' as const };
+        const ctx = createStubContext({ id: '4k-cache-perf' }) as unknown as CanvasRenderingContext2D;
+
+        const measurement = await runMeasuredPhase('overlay-4k-cache-x120', async () => {
+            for (let i = 0; i < 120; i++) {
+                await renderOverlay(ctx, frame, 3840, 2160, config);
+            }
+            return (ctx as unknown as StubContext).drawImage.mock.calls.length;
+        });
+
+        console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(3)}ms (drawImage=${measurement.result})\n`);
+        expect(measurement.result).toBe(120);
+        expect(measurement.durationMs).toBeLessThan(1_000);
     });
 });
