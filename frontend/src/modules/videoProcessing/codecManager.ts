@@ -12,7 +12,7 @@ export interface VideoCodecManager {
         description: AllowSharedBufferSource | undefined,
         onFrame: (frame: VideoFrame) => void,
         onError: (message: string) => void,
-    ): VideoDecoder;
+    ): Promise<VideoDecoder>;
 
     isVideoTrackDecodable(codec: string, description?: AllowSharedBufferSource): Promise<boolean>;
 
@@ -41,12 +41,12 @@ function preferSafariAvc(): boolean {
 
 export function createVideoCodecManager(): VideoCodecManager {
     return {
-        createDecoder(
+        async createDecoder(
             codec: string,
             description: AllowSharedBufferSource | undefined,
             onFrame: (frame: VideoFrame) => void,
             onError: (message: string) => void,
-        ): VideoDecoder {
+        ): Promise<VideoDecoder> {
             const decoder = new VideoDecoder({
                 output: onFrame,
                 error: (e: DOMException) => {
@@ -59,6 +59,14 @@ export function createVideoCodecManager(): VideoCodecManager {
                 hardwareAcceleration: 'prefer-hardware',
             };
             if (description) decoderConfig.description = description;
+            // The track check uses the default decoder. Chromium can reject
+            // the same codec when hardware acceleration is explicitly requested.
+            try {
+                const support = await VideoDecoder.isConfigSupported(decoderConfig);
+                if (!support.supported) delete decoderConfig.hardwareAcceleration;
+            } catch {
+                delete decoderConfig.hardwareAcceleration;
+            }
             decoder.configure(decoderConfig);
             return decoder;
         },

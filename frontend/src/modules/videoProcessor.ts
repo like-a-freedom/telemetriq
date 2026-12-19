@@ -327,7 +327,7 @@ export class VideoProcessor {
         const processingState = this.initializeProcessingState(params, processingProfile);
 
         const { encoder, encodeMeta } = await this.setupEncoder(params, processingState);
-        const { decoder, inFlightGate, order } = this.setupDecoder(
+        const { decoder, inFlightGate, order } = await this.setupDecoder(
             params,
             processingState,
             encoder,
@@ -437,14 +437,14 @@ export class VideoProcessor {
         return { encoder, encodeMeta };
     }
 
-    private setupDecoder(
+    private async setupDecoder(
         params: ProcessFramesParams,
         state: ProcessingState,
         encoder: VideoEncoder,
         encodeMeta: VideoMeta,
         canvas: OffscreenCanvas,
         maxInFlightFrameTasks: number,
-    ): { decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> } {
+    ): Promise<{ decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> }> {
         const ctx = canvas.getContext('2d')!;
         if (encodeMeta.width !== params.videoMeta.width || encodeMeta.height !== params.videoMeta.height) {
             canvas.width = encodeMeta.width;
@@ -457,7 +457,7 @@ export class VideoProcessor {
             params.videoSamples,
             (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightGate),
         );
-        const decoder = this.codecManager.createDecoder(
+        const decoder = await this.codecManager.createDecoder(
             params.demuxed.videoTrack.codec,
             params.demuxed.videoTrack.description,
             order.push,

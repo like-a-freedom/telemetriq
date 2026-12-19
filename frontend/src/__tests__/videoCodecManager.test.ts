@@ -61,30 +61,43 @@ describe('video-codec-manager', () => {
     });
 
     describe('createDecoder', () => {
-        it('should create VideoDecoder with correct config', () => {
+        it('uses the default decoder when hardware is unavailable', async () => {
+            const configure = vi.fn();
+            globalThis.VideoDecoder = class {
+                static isConfigSupported = vi.fn().mockResolvedValue({ supported: false });
+                configure = configure;
+            } as unknown as typeof VideoDecoder;
+            const description = new Uint8Array([1, 2, 3]).buffer;
+            await manager.createDecoder('avc1.64001e', description, vi.fn(), vi.fn());
+            expect(configure).toHaveBeenCalledWith({ codec: 'avc1.64001e', description });
+        });
+
+        it('should create VideoDecoder with correct config', async () => {
             const onFrame = vi.fn();
             const onError = vi.fn();
 
             globalThis.VideoDecoder = class MockVideoDecoder {
+                static isConfigSupported = vi.fn().mockResolvedValue({ supported: true });
                 configure = vi.fn();
             } as any;
 
-            const decoder = manager.createDecoder('avc1.640028', undefined, onFrame, onError);
+            const decoder = await manager.createDecoder('avc1.640028', undefined, onFrame, onError);
 
             expect(decoder).toBeDefined();
         });
 
-        it('should include description when provided', () => {
+        it('should include description when provided', async () => {
             const description = new Uint8Array([1, 2, 3]).buffer;
             const configureSpy = vi.fn();
 
             globalThis.VideoDecoder = class MockVideoDecoder {
+                static isConfigSupported = vi.fn().mockResolvedValue({ supported: true });
                 configure = configureSpy;
                 set output(_: any) { }
                 set error(_: any) { }
             } as any;
 
-            manager.createDecoder('avc1.640028', description, vi.fn(), vi.fn());
+            await manager.createDecoder('avc1.640028', description, vi.fn(), vi.fn());
 
             expect(configureSpy).toHaveBeenCalled();
             const config = configureSpy.mock.calls[0]?.[0];
@@ -92,14 +105,15 @@ describe('video-codec-manager', () => {
             expect(config?.description).toBe(description);
         });
 
-        it('requests hardware acceleration by default', () => {
+        it('requests hardware acceleration by default', async () => {
             const configureSpy = vi.fn();
 
             globalThis.VideoDecoder = class MockVideoDecoder {
+                static isConfigSupported = vi.fn().mockResolvedValue({ supported: true });
                 configure = configureSpy;
             } as any;
 
-            manager.createDecoder('hvc1.1.6.L153.B0', undefined, vi.fn(), vi.fn());
+            await manager.createDecoder('hvc1.1.6.L153.B0', undefined, vi.fn(), vi.fn());
 
             expect(configureSpy).toHaveBeenCalledWith(expect.objectContaining({
                 codec: 'hvc1.1.6.L153.B0',
