@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-19
+
+### Added
+
+- Threaded `@ffmpeg/core-mt` fallback transcoding when cross-origin isolated, with automatic fallback to single-threaded FFmpeg.
+- Presentation-order B-frame reordering (`createFrameOrder`) before overlay compositing with bounded GPU frame buffering and 1 us round-down drift handling.
+- Safari 27.2+ hardware AVC encoding preference for HEVC sources with SPS implicit range detection (`hasImplicitAvcRange`) to preserve limited/full range contrast.
+- Performance tests covering 10k B-frame reordering, 10k Safari AVC SPS descriptor parses, 300 LFrame overlay renders, and 4K single-entry overlay cache reuse.
+
+### Changed
+
+- Removed redundant FFmpeg remux after MP4 export in `ProcessingView`.
+- Updated frontend dependencies to latest versions, pairing TypeScript 7 (`@typescript/native`) with the TypeScript 6 compatibility API for `vue-tsc` and ESLint, and typechecking Playwright E2E fixtures in `test:e2e`.
+- Decoder setup now falls back to the browser default decoder when explicit hardware acceleration is unsupported, and unsupported source dimensions fail instead of silently downscaling.
+
+### Fixed
+
+- Preserved variable frame rate presentation timestamps in both buffered and streaming MP4 muxers (omitting fixed track `frameRate` and using the encoded output codec).
+- Fixed LFrame label glyph overhang overlap and column overflow in Firefox by sharing `layoutTrackedLabel` between fitting and drawing, centering on actual ink bounds, and drawing label strokes before fills.
+- Hardened `avcRange` SPS bounds/emulation-prevention/trailing-bit parsing, `codecManager` `isConfigSupported` error handling and codec cleanup, `videoProcessor` encoder cleanup and audio `decoderConfig` handling, and `ffmpegUtils` termination and non-zero exit status checks.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added
@@ -49,5 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The production build includes all required site assets and resolves the web
   manifest from the configured base path.
 
+[1.5.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.2.0...v1.3.0
