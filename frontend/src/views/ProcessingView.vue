@@ -243,7 +243,6 @@ async function startProcessingFlow(): Promise<void> {
       overlayConfig: settingsStore.overlayConfig,
       onProgress: (progress: Parameters<typeof processingStore.updateProgress>[0]) =>
         processingStore.updateProgress(progress),
-      useFfmpegMux: typeof SharedArrayBuffer !== "undefined",
     };
     const processor: VideoProcessingRunner = canUseVideoProcessingWorker()
       ? new WorkerVideoProcessor(processorOptions)
