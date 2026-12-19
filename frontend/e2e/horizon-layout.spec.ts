@@ -106,11 +106,13 @@ test('Horizon keeps every label, value, and unit inside the frame without collis
 
                     if (outside) failures.push(`${width}x${height}/${mask}: text outside frame`);
                     if (collisions) failures.push(`${width}x${height}/${mask}: text collision`);
-                    if (fullStop !== null && drawnText.length > 0) {
-                        const solidStartY = gradientY0 + fullStop * (gradientY1 - gradientY0);
+                    if (drawnText.length > 0) {
                         const minTextTop = Math.min(...drawnText.map((box) => box.top));
-                        if (solidStartY > minTextTop + 0.5) {
-                            failures.push(`${width}x${height}/${mask}: backdrop starts below text (${solidStartY.toFixed(1)}>${minTextTop.toFixed(1)})`);
+                        if (gradientY0 > minTextTop + 0.5) {
+                            failures.push(`${width}x${height}/${mask}: backdrop starts below text (${gradientY0.toFixed(1)}>${minTextTop.toFixed(1)})`);
+                        }
+                        if (fullStop !== 0.5) {
+                            failures.push(`${width}x${height}/${mask}: unexpected gradient stop (${String(fullStop)})`);
                         }
                     }
                 }

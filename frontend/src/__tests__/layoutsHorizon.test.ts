@@ -97,14 +97,13 @@ describe('Horizon Layout', () => {
         const stops = gradient.addColorStop.mock.calls;
         expect(stops).toHaveLength(3);
         expect(stops[0]).toEqual([0, 'rgba(0,0,0,0)']);
-        expect(stops[1]![1]).toBe('rgba(0,0,0,0.9)');
+        expect(stops[1]).toEqual([0.5, 'rgba(0,0,0,0.9)']);
         expect(stops[2]).toEqual([1, 'rgba(0,0,0,0.9)']);
-        const solidStopY = y0 + stops[1]![0] * (y1 - y0);
         const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
-        expect(solidStopY).toBeLessThan(minTextY);
+        expect(y0).toBeLessThan(minTextY);
     });
 
-    it('keeps the full backdrop above every row in tall portrait and large-font layouts', () => {
+    it('keeps the backdrop anchored above every row with the original 0.5 opacity ramp', () => {
         const metrics: MetricItem[] = [
             { label: 'Pace', value: '5:14', unit: 'min/km' },
             { label: 'Heart Rate', value: '162', unit: 'bpm' },
@@ -122,10 +121,10 @@ describe('Horizon Layout', () => {
             renderHorizonLayout(mockCtx as any, metrics, w, h, { ...baseConfig, ...overrides });
             const gradient = mockCtx.createLinearGradient.mock.results[0]!.value;
             const [, y0, , y1] = mockCtx.createLinearGradient.mock.calls[0]!;
-            const solidStop = gradient.addColorStop.mock.calls[1]![0] as number;
-            const solidStopY = y0 + solidStop * (y1 - y0);
             const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
-            expect(solidStopY).toBeLessThan(minTextY);
+            expect(y0).toBeLessThan(minTextY);
+            expect(y1).toBe(h);
+            expect(gradient.addColorStop.mock.calls[1]![0]).toBe(0.5);
         }
 
         // Solid backdrop mode starts right above the top row rather than adding a fade gap.

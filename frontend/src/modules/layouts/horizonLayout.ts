@@ -74,24 +74,24 @@ export function renderHorizonLayout(
     const contentHeight = labelSize + valueSize + unitSize + labelGap + gap;
     const totalHeight = rows * contentHeight + (rows - 1) * rowGap;
     const top = h - padding - totalHeight;
-    // Anchor full backdrop opacity above the top row so multi-row and large text
-    // never sit in the transparent fade zone.
+    // Keep the backdrop anchored above the top row while restoring the original
+    // 0 -> 0.5 -> 1 opacity ramp so top rows stay translucent instead of hitting
+    // full darkness above the text.
     const topBackdropPadding = Math.max(padding * 0.65, shortSide * 0.025);
     const solidStartY = Math.max(0, top - topBackdropPadding);
     const fadeHeight = Math.max(shortSide * 0.16, totalHeight * 0.35);
     const useGradient = config.gradientBackground !== false;
     const backgroundTop = useGradient ? Math.max(0, solidStartY - fadeHeight) : solidStartY;
     const backgroundHeight = h - backgroundTop;
-    const solidStop = backgroundHeight > 0
-        ? clamp((solidStartY - backgroundTop) / backgroundHeight, 0, 1)
-        : 0;
 
     ctx.globalAlpha = Math.max(0, Math.min(1, config.backgroundOpacity));
     if (useGradient) {
         const gradient = ctx.createLinearGradient(0, backgroundTop, 0, h);
-        gradient.addColorStop(0, config.gradientStartColor || 'rgba(0,0,0,0)');
-        gradient.addColorStop(solidStop, config.gradientEndColor || 'rgba(0,0,0,0.9)');
-        gradient.addColorStop(1, config.gradientEndColor || 'rgba(0,0,0,0.9)');
+        const startColor = config.gradientStartColor || 'rgba(0,0,0,0)';
+        const endColor = config.gradientEndColor || 'rgba(0,0,0,0.9)';
+        gradient.addColorStop(0, startColor);
+        gradient.addColorStop(0.5, endColor);
+        gradient.addColorStop(1, endColor);
         ctx.fillStyle = gradient;
     } else {
         ctx.fillStyle = config.backgroundColor || '#000000';
