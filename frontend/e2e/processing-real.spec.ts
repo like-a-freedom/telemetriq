@@ -86,37 +86,40 @@ test.describe('Real processing flow (chromium only)', () => {
         expect(await inspectMp4(outputBytes)).toEqual({ videoCodec: 'avc', audioCodec: 'aac' });
     });
 
-    test('production Pages: transcodes with the pinned local FFmpeg core when CDNs are blocked', async ({ page }) => {
-        test.setTimeout(240_000);
-        const localCoreAssets = new Set<string>();
-        page.on('response', (response) => {
-            if (response.url().includes('/vendor/ffmpeg/')) {
-                localCoreAssets.add(new URL(response.url()).pathname.split('/').at(-1) || '');
+    for (const isolated of [false, true]) {
+        const mode = isolated ? 'threaded' : 'single-thread';
+        test(`production Pages: transcodes with local ${mode} FFmpeg when CDNs are blocked`, async ({ page, baseURL }) => {
+            test.setTimeout(240_000);
+            const cores: string[] = [];
+            page.context().on('response', response => {
+                if (/ffmpeg-core[^/]*\.wasm$/.test(response.url())) cores.push(response.url());
+            });
+
+            // The decoder lives in the dedicated worker. A page init script cannot force its fallback.
+            if (isolated) {
+                await page.context().addCookies([{ name: 'testIsolation', value: '1', url: baseURL! }]);
             }
-        });
+            await page.context().route('https://cdn.jsdelivr.net/npm/@ffmpeg/**', route => route.abort());
+            await page.context().route('https://unpkg.com/@ffmpeg/**', route => route.abort());
+            await page.context().route('**/videoProcessorWorker-*.js', async route => {
+                const response = await route.fetch();
+                const forceFallback = `{
+                    const check = VideoDecoder.isConfigSupported.bind(VideoDecoder);
+                    VideoDecoder.isConfigSupported = async config => {
+                        VideoDecoder.isConfigSupported = check;
+                        return { config, supported: false };
+                    };
+                }\n`;
+                await route.fulfill({ response, body: forceFallback + await response.text() });
+            });
 
-        await page.route('https://cdn.jsdelivr.net/npm/@ffmpeg/core@**', (route) => route.abort());
-        await page.route('https://unpkg.com/@ffmpeg/core@**', (route) => route.abort());
-        await page.addInitScript(() => {
-            const decoder = globalThis.VideoDecoder;
-            if (!decoder) return;
-            const original = decoder.isConfigSupported.bind(decoder);
-            let forcedFallback = false;
-            decoder.isConfigSupported = async (config) => {
-                if (!forcedFallback && config.codec.startsWith('avc1')) {
-                    forcedFallback = true;
-                    return { config, supported: false };
-                }
-                return original(config);
-            };
+            const outputBytes = await processFixture(page);
+            expect(await page.evaluate(() => window.crossOriginIsolated)).toBe(isolated);
+            expect(await inspectMp4(outputBytes)).toEqual({ videoCodec: 'avc', audioCodec: 'aac' });
+            expect(cores.some(url => url.includes('/vendor/ffmpeg/'))).toBe(!isolated);
+            expect(cores.some(url => url.includes('/assets/ffmpeg-core-'))).toBe(isolated);
         });
-
-        const outputBytes = await processFixture(page);
-        expect(outputBytes.length).toBeGreaterThan(1000);
-        expect(await inspectMp4(outputBytes)).toEqual({ videoCodec: 'avc', audioCodec: 'aac' });
-        expect(localCoreAssets).toContain('ffmpeg-core.js');
-        expect(localCoreAssets).toContain('ffmpeg-core.wasm');
-    });
+    }
 
 });
 

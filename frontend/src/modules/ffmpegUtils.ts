@@ -3,6 +3,9 @@
  * Extracted from video-processor for SRP compliance.
  */
 
+import coreURL from '@ffmpeg/core-mt?url';
+import wasmURL from '@ffmpeg/core-mt/wasm?url';
+import threadScript from '@ffmpeg/core-mt/worker?raw';
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { toBlobURL } from '@ffmpeg/util';
 import { ProcessingError } from '../core/errors';
@@ -150,8 +153,37 @@ export async function transcodeWithForcedKeyframes(
     options: TranscodeOptions,
     deps: RuntimeDeps = {},
 ): Promise<File> {
-    const { gopSize, onProgress } = options;
+    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+        && navigator.hardwareConcurrency >= 2) {
+        const ffmpeg = createFfmpegInstance(deps.ffmpegFactory);
+        // Emscripten starts classic workers. Vite's dev transform would inject ESM imports.
+        const workerURL = URL.createObjectURL(new Blob([threadScript], { type: 'text/javascript' }));
+        try {
+            const absolute = (url: string) => new URL(url, globalThis.location.href).href;
+            await ffmpeg.load({ coreURL: absolute(coreURL), wasmURL: absolute(wasmURL), workerURL });
+            const count = Math.min(4, navigator.hardwareConcurrency);
+            return await runWithKeyframes(ffmpeg, file, options, ['-threads', String(count)]);
+        } catch (error) {
+            console.warn('[ffmpeg] Threaded transcode failed, retrying single-threaded', error);
+        } finally {
+            ffmpeg.terminate();
+            URL.revokeObjectURL(workerURL);
+        }
+    }
+
     const ffmpeg = createFfmpegInstance(deps.ffmpegFactory);
+    try {
+        const loadError = await loadFfmpegCore(ffmpeg, DEFAULT_CORE_CANDIDATES, deps.coreDeps);
+        if (loadError) throw loadError;
+        return await runWithKeyframes(ffmpeg, file, options, []);
+    } finally {
+        ffmpeg.terminate();
+    }
+}
+
+async function runWithKeyframes(
+    ffmpeg: FFmpeg, file: File, { gopSize, onProgress }: TranscodeOptions, threads: string[],
+): Promise<File> {
     const logBuffer: string[] = [];
     const attemptLogs: string[] = [];
 
@@ -165,20 +197,21 @@ export async function transcodeWithForcedKeyframes(
         onProgress?.(percent, time);
     });
 
-    const loadError = await loadFfmpegCore(ffmpeg, DEFAULT_CORE_CANDIDATES, deps.coreDeps);
-    if (loadError) throw loadError;
-
     const inputData = new Uint8Array(await file.arrayBuffer());
     await ffmpeg.writeFile('input.mp4', inputData);
 
     const forceKeyframesExpr = 'expr:gte(t,n_forced*1)';
     const x264Params = `keyint=${gopSize}:min-keyint=${gopSize}:scenecut=0:open-gop=0`;
     const baseArgs = [
-        '-i', 'input.mp4',
+        ...threads, '-i', 'input.mp4',
+        ...threads,
+        // Preserve presentation times on variable-rate sources such as iPhone MOV.
+        '-vsync', '0', '-enc_time_base', '-1',
         '-c:v', 'libx264',
         '-preset', 'ultrafast',
         '-crf', '23',
-        '-tune', 'zerolatency',
+        // zerolatency enables sliced threads, which trap in core-mt 0.12.10.
+        ...(threads.length ? [] : ['-tune', 'zerolatency']),
         '-pix_fmt', 'yuv420p',
         '-g', `${gopSize}`,
         '-keyint_min', `${gopSize}`,
@@ -193,7 +226,8 @@ export async function transcodeWithForcedKeyframes(
     const runTranscode = async (args: string[], label: string): Promise<void> => {
         logBuffer.length = 0;
         try {
-            await ffmpeg.exec(args);
+            const status = await ffmpeg.exec(args);
+            if (status) throw new ProcessingError(`FFmpeg exited with status ${status}`);
         } catch (error) {
             if (logBuffer.length > 0) {
                 attemptLogs.push(`[${label}]\n${logBuffer.join('\n')}`);

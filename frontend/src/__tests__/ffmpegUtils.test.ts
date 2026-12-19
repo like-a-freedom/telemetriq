@@ -20,6 +20,7 @@ function createHeaders(map: Record<string, string>) {
 function createFfmpegMock() {
     return {
         on: vi.fn(),
+        terminate: vi.fn(),
         load: vi.fn(),
         writeFile: vi.fn(),
         exec: vi.fn(),
@@ -37,8 +38,28 @@ describe('ffmpeg-utils', () => {
     });
 
     afterEach(() => {
+        vi.unstubAllGlobals();
         consoleWarnSpy.mockRestore();
         consoleErrorSpy.mockRestore();
+    });
+
+    it.each([false, true])('uses local threaded transcoding and recovers from load failure (%s)', async (fail) => {
+        vi.stubGlobal('crossOriginIsolated', true);
+        vi.stubGlobal('navigator', { hardwareConcurrency: 8 });
+        const ffmpeg = createFfmpegMock();
+        if (fail) ffmpeg.load.mockRejectedValueOnce(new Error('worker blocked'));
+        ffmpeg.readFile.mockResolvedValue(new Uint8Array([1]));
+        await transcodeWithForcedKeyframes(new File(['x'], 'clip.mp4'), { fps: 30, duration: 1 },
+            { gopSize: 30 }, {
+                ffmpegFactory: () => ffmpeg as any,
+                coreDeps: { fetchFn: vi.fn().mockRejectedValue(new Error()), toBlobUrlFn: vi.fn().mockResolvedValue('blob:core') },
+            });
+        expect(ffmpeg.load.mock.calls[0]![0]).toHaveProperty('workerURL');
+        expect(ffmpeg.load).toHaveBeenCalledTimes(fail ? 2 : 1);
+        expect(ffmpeg.exec.mock.calls[0]![0].includes('-threads')).toBe(!fail);
+        expect(ffmpeg.exec.mock.calls[0]![0].includes('zerolatency')).toBe(fail);
+        expect(ffmpeg.exec.mock.calls[0]![0]).toEqual(expect.arrayContaining(['-vsync', '0', '-enc_time_base', '-1']));
+        expect(ffmpeg.terminate).toHaveBeenCalledTimes(fail ? 2 : 1);
     });
 
     it('probeFfmpegCore should collect diagnostics on success', async () => {

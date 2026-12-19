@@ -19,6 +19,7 @@
     "test:e2e:pages": "playwright test --config=playwright.pages.config.ts"
   },
   "dependencies": {
+    "@ffmpeg/core-mt": "0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
     "@unhead/vue": "^3.5.5",

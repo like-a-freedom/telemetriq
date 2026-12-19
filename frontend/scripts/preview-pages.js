@@ -23,6 +23,11 @@ const contentTypes = {
 };
 
 const server = createServer((request, response) => {
+  // Opt in per browser context so nested workers receive the same headers as in Caddy.
+  if (request.headers.cookie?.split('; ').includes('testIsolation=1')) {
+    response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  }
   let pathname;
   try {
     pathname = decodeURIComponent(new URL(request.url || '/', `http://${host}`).pathname);
