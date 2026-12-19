@@ -12,6 +12,10 @@ import { renderOverlay, DEFAULT_OVERLAY_CONFIG } from '../modules/overlayRendere
 import { renderLFrameLayout } from '../modules/layouts/lframeLayout';
 import { createFrameOrder } from '../modules/videoProcessing/frameOrder';
 import { hasImplicitAvcRange } from '../modules/videoProcessing/avcRange';
+import {
+    blendPackedYuvOverlay,
+    buildPackedYuvOverlay,
+} from '../modules/videoProcessing/yuvOverlayCompositor';
 import type { TelemetryFrame, VideoProcessingProfile } from '../core/types';
 
 type StubContext = {
@@ -393,5 +397,43 @@ describe('video processing performance harness', () => {
         console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(3)}ms (drawImage=${measurement.result})\n`);
         expect(measurement.result).toBe(120);
         expect(measurement.durationMs).toBeLessThan(1_000);
+    });
+
+    it('blends 300 1080p NV12 frames with a packed bottom-strip overlay within budget', async () => {
+        const w = 1920;
+        const h = 1080;
+        const rgba = new Uint8ClampedArray(w * h * 4);
+        // Simulate a Horizon bottom strip (~20% of frame height = 216 rows)
+        for (let y = h - 216; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                rgba[i] = 240;
+                rgba[i + 1] = 240;
+                rgba[i + 2] = 240;
+                rgba[i + 3] = y < h - 180 ? 128 : 220;
+            }
+        }
+        const packed = buildPackedYuvOverlay(rgba, w, h, true, 'bt709');
+        expect(packed).not.toBeNull();
+
+        const ySize = w * h;
+        const nv12 = new Uint8Array(ySize + (w >> 1) * (h >> 1) * 2);
+        nv12.fill(120, 0, ySize);
+        nv12.fill(128, ySize);
+        const layout: PlaneLayout[] = [
+            { offset: 0, stride: w },
+            { offset: ySize, stride: w },
+        ];
+
+        const measurement = await runMeasuredPhase('nv12-dirty-span-blend-1080p-x300', () => {
+            for (let i = 0; i < 300; i++) {
+                blendPackedYuvOverlay(nv12, 'NV12', layout, packed!);
+            }
+            return nv12[0]! + nv12[(h - 10) * w + 10]!;
+        });
+
+        console.info(`\n${measurement.phase}: ${measurement.durationMs.toFixed(2)}ms (${(measurement.durationMs / 300).toFixed(2)}ms/frame)\n`);
+        expect(nv12[0]).toBe(120);
+        expect(measurement.durationMs).toBeLessThan(1_500);
     });
 });

@@ -316,5 +316,28 @@ describe('muxer', () => {
             expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
             expect(mockAddVideoTrack.mock.calls[0]).toHaveLength(1);
         });
+        it('writes rotation track metadata only when non-zero rotation is requested', async () => {
+            mockAddVideoTrack.mockClear();
+            await muxer.muxMp4(
+                mockDemuxed,
+                [new MockEncodedVideoChunk({ type: 'key', timestamp: 0, duration: 1_000, data: new Uint8Array([1]) })],
+                { codec: 'avc1.64002A', codedWidth: 1920, codedHeight: 1080 },
+                mockVideoMeta,
+                undefined,
+                90,
+            );
+            expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
+            expect(mockAddVideoTrack.mock.calls[0]?.[1]).toEqual({ rotation: 90 });
+
+            mockAddVideoTrack.mockClear();
+            await muxer.startStreamingMuxSession(
+                mockDemuxed,
+                mockVideoMeta,
+                new AbortController().signal,
+                270,
+            );
+            expect(mockAddVideoTrack).toHaveBeenCalledTimes(1);
+            expect(mockAddVideoTrack.mock.calls[0]?.[1]).toEqual({ rotation: 270 });
+        });
     });
 });

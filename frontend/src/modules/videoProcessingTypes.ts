@@ -55,7 +55,7 @@ export interface CodecQueues {
 }
 
 export const CODEC_QUEUE_HIGH_WATERMARK = 24;
-const CODEC_DEQUEUE_SAFETY_POLL_MS = 25;
+const CODEC_DEQUEUE_SAFETY_POLL_MS = 4;
 
 export interface InFlightSlotGate {
     readonly count: number;

@@ -20,6 +20,15 @@ import type { DemuxedMedia, InFlightSlotGate, StreamingMuxSession } from './vide
 import { renderAndEncodeFrame, createVideoChunk, closeCodec } from './videoProcessing';
 import { createVideoProcessingProfiler } from './videoProcessing/profiler';
 import { getVideoProcessingDeviceProfile } from './videoProcessing/deviceProfile';
+import { normalizeVideoRotation, type VideoRotation } from './videoProcessing/frameOrientation';
+import {
+    createYuvOverlayCompositor,
+    getCodedDimensions,
+    type YuvOverlayCompositor,
+} from './videoProcessing/yuvOverlayCompositor';
+import { ensureTrailRunFonts } from './trailRunFonts';
+
+const EMPTY_SAMPLE_BUFFER = new ArrayBuffer(0);
 
 export interface VideoProcessorOptions {
     videoFile: File;
@@ -322,11 +331,24 @@ export class VideoProcessor {
     }
 
     private async processFrames(params: ProcessFramesParams): Promise<Blob> {
-        const canvas = this.createProcessingCanvas(params.videoMeta);
+        // Preload bundled overlay fonts once so per-frame rendering never stalls on font IO.
+        await ensureTrailRunFonts().catch(() => { });
+
+        const encodeRotation = this.resolveEncodeRotation(params);
+        const { codedWidth, codedHeight } = getCodedDimensions(
+            params.videoMeta.width,
+            params.videoMeta.height,
+            encodeRotation,
+        );
+        const encoderInputMeta: VideoMeta = encodeRotation !== 0
+            ? { ...params.videoMeta, width: codedWidth, height: codedHeight }
+            : params.videoMeta;
+
+        const canvas = this.createProcessingCanvas(encoderInputMeta);
         const processingProfile = getVideoProcessingDeviceProfile();
         const processingState = this.initializeProcessingState(params, processingProfile);
 
-        const { encoder, encodeMeta } = await this.setupEncoder(params, processingState);
+        const { encoder, encodeMeta } = await this.setupEncoder(params, processingState, encoderInputMeta, encodeRotation);
         let setupResult: { decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> };
         try {
             setupResult = await this.setupDecoder(
@@ -336,6 +358,7 @@ export class VideoProcessor {
                 encodeMeta,
                 canvas,
                 processingProfile.maxInFlightFrameTasks,
+                encodeRotation,
             );
         } catch (error) {
             closeCodec(encoder, 'VideoEncoder');
@@ -353,10 +376,31 @@ export class VideoProcessor {
         }
 
         const blob = await this.activeProfiler.measure('muxing', async () => {
-            return await this.muxAndFinalize(params, processingState, encodeMeta, processingProfile);
+            return await this.muxAndFinalize(params, processingState, encodeMeta, processingProfile, encodeRotation);
         });
         this.emitProfile(processingState.framesProcessed, processingState.useStreamingMux);
         return blob;
+    }
+
+    private resolveEncodeRotation(params: ProcessFramesParams): VideoRotation {
+        const rotation = normalizeVideoRotation(params.demuxed.videoTrack.rotation);
+        if (rotation === 0) return 0;
+
+        const { codedWidth, codedHeight } = getCodedDimensions(
+            params.videoMeta.width,
+            params.videoMeta.height,
+            rotation,
+        );
+        const trackCodedW = params.demuxed.videoTrack.decoderConfig?.codedWidth;
+        const trackCodedH = params.demuxed.videoTrack.decoderConfig?.codedHeight;
+        if (
+            trackCodedW !== undefined
+            && trackCodedH !== undefined
+            && (trackCodedW !== codedWidth || trackCodedH !== codedHeight)
+        ) {
+            return 0;
+        }
+        return rotation;
     }
 
     private emitProfile(processedFrames: number, usedStreamingMux: boolean): void {
@@ -406,9 +450,11 @@ export class VideoProcessor {
     private async setupEncoder(
         params: ProcessFramesParams,
         state: ProcessingState,
+        encoderInputMeta: VideoMeta,
+        encodeRotation: VideoRotation,
     ): Promise<{ encoder: VideoEncoder; encodeMeta: VideoMeta }> {
         const { encoder, encodeMeta } = await this.codecManager.createEncoder(
-            params.videoMeta,
+            encoderInputMeta,
             params.demuxed.videoTrack.codec,
             (chunk, metadata) => {
                 if (metadata?.decoderConfig) {
@@ -425,7 +471,12 @@ export class VideoProcessor {
 
         if (state.useStreamingMux) {
             try {
-                state.streamingMuxSession = await this.muxer.startStreamingMuxSession(params.demuxed, encodeMeta, this.abortController.signal);
+                state.streamingMuxSession = await this.muxer.startStreamingMuxSession(
+                    params.demuxed,
+                    encodeMeta,
+                    this.abortController.signal,
+                    encodeRotation || undefined,
+                );
 
                 if (!state.streamingMuxSession.opfsAvailable) {
                     this.options.onProgress?.({
@@ -451,18 +502,36 @@ export class VideoProcessor {
         encodeMeta: VideoMeta,
         canvas: OffscreenCanvas,
         maxInFlightFrameTasks: number,
+        encodeRotation: VideoRotation,
     ): Promise<{ decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> }> {
-        const ctx = canvas.getContext('2d')!;
-        if (encodeMeta.width !== params.videoMeta.width || encodeMeta.height !== params.videoMeta.height) {
+        const ctx = (canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d'))!;
+        if (encodeMeta.width !== canvas.width || encodeMeta.height !== canvas.height) {
             canvas.width = encodeMeta.width;
             canvas.height = encodeMeta.height;
         }
 
         const inFlightGate = createInFlightSlotGate(maxInFlightFrameTasks);
+        const yuvCompositor = createYuvOverlayCompositor({
+            displayWidth: params.videoMeta.width,
+            displayHeight: params.videoMeta.height,
+            rotation: encodeRotation,
+            config: params.config,
+        });
 
         const order = createFrameOrder(
             params.videoSamples,
-            (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightGate),
+            (frame) => this.processDecodedFrame(
+                frame,
+                params,
+                state,
+                encoder,
+                encodeMeta,
+                canvas,
+                ctx,
+                inFlightGate,
+                yuvCompositor,
+                encodeRotation,
+            ),
         );
         const decoder = await this.codecManager.createDecoder(
             params.demuxed.videoTrack.codec,
@@ -483,6 +552,8 @@ export class VideoProcessor {
         canvas: OffscreenCanvas,
         ctx: OffscreenCanvasRenderingContext2D,
         inFlightGate: InFlightSlotGate,
+        yuvCompositor: YuvOverlayCompositor,
+        encodeRotation: VideoRotation,
     ): void {
         inFlightGate.acquire();
         state.frameProcessingQueue = state.frameProcessingQueue
@@ -497,13 +568,17 @@ export class VideoProcessor {
                     canvas,
                     ctx,
                     videoMeta: encodeMeta,
+                    displayWidth: params.videoMeta.width,
+                    displayHeight: params.videoMeta.height,
                     videoRotation: params.demuxed.videoTrack.rotation,
+                    encodeRotation,
                     telemetryFrames: params.telemetryFrames,
                     safeSyncOffsetSeconds: params.safeSyncOffsetSeconds,
                     config: params.config,
                     encoder,
                     gopFrames: params.gopFrames,
                     encodedFrameCount: state.encodedFrameCount,
+                    yuvCompositor,
                 });
                 state.encodedFrameCount += 1;
             })
@@ -541,6 +616,8 @@ export class VideoProcessor {
 
                 const chunk = createVideoChunk(sample);
                 decoder.decode(chunk);
+                // Release compressed sample buffer once handed to WebCodecs to cut peak iOS RAM.
+                sample.data = EMPTY_SAMPLE_BUFFER;
                 framesProcessed++;
                 params.reportProcessingProgress.report(framesProcessed);
 
@@ -571,6 +648,7 @@ export class VideoProcessor {
         state: ProcessingState,
         encodeMeta: VideoMeta,
         processingProfile: ReturnType<typeof getVideoProcessingDeviceProfile>,
+        encodeRotation: VideoRotation,
     ): Promise<Blob> {
         params.reportMuxProgress.report(0, state.framesProcessed);
 
@@ -581,6 +659,7 @@ export class VideoProcessor {
             encodedChunks: state.encodedChunks,
             encoderDecoderConfig: state.encoderDecoderConfig,
             encodeMeta,
+            encodeRotation,
             reportMuxProgress: params.reportMuxProgress,
             framesProcessed: state.framesProcessed,
         });
@@ -606,12 +685,13 @@ export class VideoProcessor {
         encodedChunks: EncodedVideoChunk[];
         encoderDecoderConfig: VideoDecoderConfig | undefined;
         encodeMeta: VideoMeta;
+        encodeRotation: VideoRotation;
         reportMuxProgress: { report: (percent: number, frames: number) => void };
         framesProcessed: number;
     }): Promise<Blob> {
         const {
             useStreamingMux, streamingMuxSession, demuxed, encodedChunks,
-            encoderDecoderConfig, encodeMeta, reportMuxProgress, framesProcessed,
+            encoderDecoderConfig, encodeMeta, encodeRotation, reportMuxProgress, framesProcessed,
         } = params;
 
         if (useStreamingMux && streamingMuxSession) {
@@ -629,6 +709,7 @@ export class VideoProcessor {
             encoderDecoderConfig,
             encodeMeta,
             (percent) => reportMuxProgress.report(percent, framesProcessed),
+            encodeRotation || undefined,
         );
     }
 }

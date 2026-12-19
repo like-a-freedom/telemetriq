@@ -131,6 +131,83 @@ describe('video-codec-manager', () => {
             expect(close).toHaveBeenCalledTimes(1);
         });
 
+        it('clamps high-bitrate 4K60 AVC bitrate and tolerates VFR fps > 60 on Safari', async () => {
+            vi.stubGlobal('navigator', { userAgent: 'iPhone AppleWebKit/605.1.15 Version/27.2 Mobile Safari/604.1' });
+            const configure = vi.fn();
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                configure = configure;
+            });
+            // 4K60 with 100 Mbps HEVC source (1.5x would exceed 140 Mbps without clamping) and VFR 60.4 fps
+            const input: VideoMeta = {
+                ...mockVideoMeta,
+                width: 3840,
+                height: 2160,
+                fps: 60.4,
+                duration: 10,
+                fileSize: 125_000_000,
+                codec: 'hvc1.2.4.L153.B0',
+            };
+            const { encodeMeta } = await manager.createEncoder(input, input.codec, vi.fn(), vi.fn());
+            expect(encodeMeta.codec).toBe('avc1.640034');
+            expect(configure).toHaveBeenCalledWith(expect.objectContaining({
+                codec: 'avc1.640034',
+                bitrate: 140_000_000,
+                hardwareAcceleration: 'prefer-hardware',
+            }));
+        });
+
+        it('probes and selects hardware AVC on iOS 26.x / PWA / CriOS, falling back to Baseline if High stalls', async () => {
+            const makeMockFrame = () => class {
+                close() {}
+            };
+            // Case 1: iOS 26.2 real hardware — High profile outputs frames during probe
+            vi.stubGlobal('navigator', {
+                userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1',
+            });
+            vi.stubGlobal('VideoFrame', makeMockFrame());
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                state = 'configured';
+                private output: (c: any) => void;
+                constructor(init: VideoEncoderInit) { this.output = init.output as any; }
+                configure() {}
+                encode() { this.output({}); }
+                flush() { return Promise.resolve(); }
+                close() { this.state = 'closed'; }
+            });
+
+            const input = { ...mockVideoMeta, fps: 60, codec: 'hvc1.2.4.L123.B0' };
+            const mgr1 = createVideoCodecManager();
+            const res1 = await mgr1.createEncoder(input, input.codec, vi.fn(), vi.fn());
+            expect(res1.encodeMeta.codec).toBe('avc1.64002A');
+
+            // Case 2: iOS PWA without Safari/Version — High stalls (0 outputs), Baseline works
+            vi.stubGlobal('navigator', {
+                userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+            });
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async () => ({ supported: true });
+                state = 'configured';
+                private output: (c: any) => void;
+                private codec = '';
+                constructor(init: VideoEncoderInit) { this.output = init.output as any; }
+                configure(cfg: VideoEncoderConfig) { this.codec = cfg.codec; }
+                encode() {
+                    if (this.codec.startsWith('avc1.42e0')) this.output({});
+                }
+                flush() {
+                    if (this.codec.startsWith('avc1.42e0')) return Promise.resolve();
+                    return Promise.reject(new Error('stalled'));
+                }
+                close() { this.state = 'closed'; }
+            });
+
+            const mgr2 = createVideoCodecManager();
+            const res2 = await mgr2.createEncoder(input, input.codec, vi.fn(), vi.fn());
+            expect(res2.encodeMeta.codec).toBe('avc1.42e02A');
+        });
+
         it('closes decoder if configure throws', async () => {
             const close = vi.fn();
             vi.stubGlobal('VideoDecoder', class {

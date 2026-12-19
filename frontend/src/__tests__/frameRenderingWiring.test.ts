@@ -14,9 +14,10 @@ vi.mock('../modules/overlayRenderer', async (importOriginal) => {
     return { ...actual, renderOverlay: renderOverlaySpy };
 });
 
-vi.mock('../modules/videoProcessing/frameOrientation', () => ({
-    drawVideoFrameWithRotation: vi.fn(),
-}));
+vi.mock('../modules/videoProcessing/frameOrientation', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../modules/videoProcessing/frameOrientation')>();
+    return { ...actual, drawVideoFrameWithRotation: vi.fn() };
+});
 
 import { renderAndEncodeFrame } from '../modules/videoProcessing/frameRendering';
 import { getTemplateConfig } from '../modules/templates';
@@ -148,5 +149,24 @@ describe('renderAndEncodeFrame wiring', () => {
         const noGop = makeParams({ encodedFrameCount: 7, gopFrames: 0 });
         await renderAndEncodeFrame(noGop);
         expect(noGop.encoder.encode).toHaveBeenNthCalledWith(1, expect.any(FakeVideoFrame));
+    });
+
+    it('uses the direct YUV compositor fast path when available and closes both frames', async () => {
+        const directClose = vi.fn();
+        const directFrame = { close: directClose } as unknown as VideoFrame;
+        const sourceClose = vi.fn();
+        const tryCompositeFrame = vi.fn().mockResolvedValue(directFrame);
+        const params = makeParams({
+            frame: { timestamp: 5_000_000, duration: 33_333, close: sourceClose } as unknown as VideoFrame,
+            yuvCompositor: { tryCompositeFrame },
+        });
+
+        await renderAndEncodeFrame(params);
+
+        expect(tryCompositeFrame).toHaveBeenCalledTimes(1);
+        expect(renderOverlaySpy).not.toHaveBeenCalled();
+        expect(params.encoder.encode).toHaveBeenCalledWith(directFrame, { keyFrame: true });
+        expect(sourceClose).toHaveBeenCalledTimes(1);
+        expect(directClose).toHaveBeenCalledTimes(1);
     });
 });

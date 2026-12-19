@@ -109,7 +109,7 @@ export async function renderOverlay(
     // Check cache first using display-level values (reduces unnecessary rerenders).
     const cacheStrategy = effectiveConfig.layoutMode === 'ghost-run' ? 'none' : getCacheStrategy(videoWidth, videoHeight);
     const cacheKey = cacheStrategy !== 'none'
-        ? buildCacheKey(metrics, effectiveConfig, videoWidth, videoHeight, renderContext)
+        ? buildCacheKey(metrics, effectiveConfig, videoWidth, videoHeight, renderContext, frame)
         : undefined;
 
     if (cacheKey) {
@@ -120,8 +120,9 @@ export async function renderOverlay(
         }
     }
 
-    // Always build overlay with canonical CPU layout engine (template reference rendering).
-    const overlayTarget = createOverlayTarget(ctx, videoWidth, videoHeight);
+    const overlayTarget = cacheStrategy === 'high-resolution-single'
+        ? getOrCreateHighResCacheTarget(videoWidth, videoHeight)
+        : createOverlayTarget(ctx, videoWidth, videoHeight);
     if (!overlayTarget) return;
 
     const { canvas: overlayCanvas, ctx: overlayCtx } = overlayTarget;
@@ -133,7 +134,14 @@ export async function renderOverlay(
     renderLayout(overlayCtx, metrics, frame, videoWidth, videoHeight, effectiveConfig, layoutMode, renderContext);
 
     if (cacheKey) {
-        cacheOverlay(cacheKey, overlayCanvas, videoWidth, videoHeight, cacheStrategy);
+        if (cacheStrategy === 'high-resolution-single') {
+            highResolutionOverlayCache = {
+                key: cacheKey,
+                overlay: { canvas: overlayCanvas },
+            };
+        } else {
+            cacheOverlay(cacheKey, overlayCanvas, videoWidth, videoHeight, cacheStrategy);
+        }
     }
 
     // Composite directly onto the 2D destination canvas. Calling WebGPU here
@@ -234,13 +242,46 @@ function shouldRenderWithoutMetrics(config: ExtendedOverlayConfig): boolean {
     return config.layoutMode === 'trail-run' || config.layoutMode === 'cycling-pro' || config.layoutMode === 'ghost-run';
 }
 
+function quantizeHistory(values: number[] | undefined, step: number): number[] | undefined {
+    if (!values || values.length === 0) return undefined;
+    return values.map((v) => (Number.isFinite(v) ? Math.round(v / step) : 0));
+}
+
+/**
+ * Compute a deterministic cache key for a telemetry frame + overlay config.
+ * Returns `null` for layouts whose visual state changes continuously per frame (e.g. `ghost-run`).
+ */
+export function buildOverlayCacheKey(
+    frame: TelemetryFrame,
+    width: number,
+    height: number,
+    config: ExtendedOverlayConfig = DEFAULT_OVERLAY_CONFIG,
+    renderContext: OverlayRenderContext = {},
+): string | null {
+    const effectiveConfig = getEffectiveConfig(config);
+    if (effectiveConfig.layoutMode === 'ghost-run') return null;
+
+    const metrics = buildMetrics(frame, effectiveConfig);
+    const isTrailRun = effectiveConfig.templateId === 'trail-run' || effectiveConfig.layoutMode === 'trail-run';
+    return buildCacheKey(
+        metrics,
+        effectiveConfig,
+        width,
+        height,
+        renderContext,
+        isTrailRun ? frame : undefined,
+    );
+}
+
 function buildCacheKey(
     metrics: MetricItem[],
     config: ExtendedOverlayConfig,
     width: number,
     height: number,
     renderContext: OverlayRenderContext,
+    trailRunFrame?: TelemetryFrame,
 ): string {
+    const isTrailRun = config.templateId === 'trail-run' || config.layoutMode === 'trail-run';
     return JSON.stringify({
         metrics,
         pos: config.position,
@@ -263,8 +304,14 @@ function buildCacheKey(
         valueFontWeight: config.valueFontWeight,
         valueSizeMultiplier: config.valueSizeMultiplier,
         accentColor: config.accentColor,
-        trailRunHrHistory: config.templateId === 'trail-run'
-            ? renderContext.hrHistory
+        trailRunDistance: isTrailRun && trailRunFrame && Number.isFinite(trailRunFrame.distanceKm)
+            ? trailRunFrame.distanceKm.toFixed(2)
+            : undefined,
+        trailRunHrHistory: isTrailRun
+            ? quantizeHistory(renderContext.hrHistory, 1)
+            : undefined,
+        trailRunElevationHistory: isTrailRun
+            ? quantizeHistory(renderContext.elevationHistory, 0.5)
             : undefined,
         width,
         height,
@@ -340,6 +387,20 @@ function cacheOverlay(
 
     cacheCtx.drawImage(sourceCanvas as CanvasImageSource, 0, 0);
     overlayCache.set(key, { canvas: cacheCanvas });
+}
+
+function getOrCreateHighResCacheTarget(
+    width: number,
+    height: number,
+): { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: OverlayContext2D } | null {
+    if (!isRenderableSize(width, height)) return null;
+    const reusable = highResolutionOverlayCache?.overlay.canvas;
+    const canvas = reusable && reusable.width === width && reusable.height === height
+        ? reusable
+        : createCanvas(width, height);
+    const ctx = getCanvasContext(canvas);
+    if (!ctx) return null;
+    return { canvas, ctx };
 }
 
 function createOverlayTarget(

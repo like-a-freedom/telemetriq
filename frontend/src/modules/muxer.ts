@@ -12,6 +12,7 @@ import {
 } from 'mediabunny';
 import { toMediabunnyVideoCodec, toMediabunnyAudioCodec } from './videoProcessing/codecUtils';
 import type { VideoMeta } from '../core/types';
+import type { VideoRotation } from './videoProcessing/frameOrientation';
 
 export interface Muxer {
     muxMp4(
@@ -20,12 +21,14 @@ export interface Muxer {
         decoderConfig: VideoDecoderConfig | undefined,
         meta: VideoMeta,
         onMuxProgress?: (percent: number) => void,
+        rotation?: VideoRotation,
     ): Promise<Blob>;
 
     startStreamingMuxSession(
         demuxed: DemuxedMedia,
         meta: VideoMeta,
         abortSignal: AbortSignal,
+        rotation?: VideoRotation,
     ): Promise<StreamingMuxSession>;
 }
 
@@ -193,6 +196,7 @@ export function createMuxer(): Muxer {
             decoderConfig: VideoDecoderConfig | undefined,
             meta: VideoMeta,
             onMuxProgress?: (percent: number) => void,
+            rotation?: VideoRotation,
         ): Promise<Blob> {
             const muxWithMode = async (includeAudio: boolean): Promise<Blob> => {
                 const output = new Output({
@@ -203,7 +207,11 @@ export function createMuxer(): Muxer {
                 const videoCodec = decoderConfig?.codec || meta.codec || demuxed.videoTrack.codec;
                 const videoSource = new EncodedVideoPacketSource(toMediabunnyVideoCodec(videoCodec) as any);
                 // A fixed frameRate rounds variable-rate timestamps onto the same tick.
-                output.addVideoTrack(videoSource);
+                if (rotation) {
+                    output.addVideoTrack(videoSource, { rotation });
+                } else {
+                    output.addVideoTrack(videoSource);
+                }
 
                 let audioSource: EncodedAudioPacketSource | undefined;
                 if (includeAudio && demuxed.audioTrack) {
@@ -299,6 +307,7 @@ export function createMuxer(): Muxer {
             demuxed: DemuxedMedia,
             meta: VideoMeta,
             abortSignal: AbortSignal,
+            rotation?: VideoRotation,
         ): Promise<StreamingMuxSession> {
             const opfsResult = await tryCreateOpfsTarget();
             const useOpfs = opfsResult !== null;
@@ -313,7 +322,11 @@ export function createMuxer(): Muxer {
                 toMediabunnyVideoCodec(meta.codec || demuxed.videoTrack.codec) as any,
             );
             // Preserve each encoded timestamp, including variable-rate iPhone footage.
-            output.addVideoTrack(videoSource);
+            if (rotation) {
+                output.addVideoTrack(videoSource, { rotation });
+            } else {
+                output.addVideoTrack(videoSource);
+            }
 
             let audioSource: EncodedAudioPacketSource | undefined;
             if (demuxed.audioTrack) {

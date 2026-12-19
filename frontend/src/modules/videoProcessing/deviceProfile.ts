@@ -42,8 +42,8 @@ export function shouldAvoidInlineResultPreview(env?: BrowserEnvironmentLike): bo
 export function getVideoProcessingDeviceProfile(env?: BrowserEnvironmentLike): VideoProcessingDeviceProfile {
     if (isAppleMobileWebKit(env)) {
         return {
-            maxInFlightFrameTasks: 2,
-            codecQueueHighWatermark: 12,
+            maxInFlightFrameTasks: 4,
+            codecQueueHighWatermark: 16,
             streamingMuxFileSizeBytes: APPLE_MOBILE_STREAMING_MUX_FILE_SIZE_BYTES,
             streamingMuxMinFrameCount: APPLE_MOBILE_STREAMING_MUX_MIN_FRAME_COUNT,
             allowFfmpegMuxRemux: false,
