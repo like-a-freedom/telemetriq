@@ -31,6 +31,35 @@ describe('video-codec-manager', () => {
         globalThis.VideoEncoder = originalVideoEncoder;
     });
 
+    describe('Safari HEVC input', () => {
+        afterEach(() => vi.unstubAllGlobals());
+
+        it.each([
+            ['27.2', true, 'avc1.64002A'],
+            ['27.2.1', true, 'avc1.64002A'],
+            ['27.1', true, 'hvc1.1.6.L153.B0'],
+            ['27.2', false, 'hvc1.1.6.L153.B0'],
+        ])('selects a supported output for Safari %s with AVC support %s', async (version, avc, expected) => {
+            vi.stubGlobal('navigator', { userAgent: `iPhone AppleWebKit/605.1.15 Version/${version} Mobile Safari/604.1` });
+            const configure = vi.fn();
+            vi.stubGlobal('VideoEncoder', class {
+                static isConfigSupported = async (c: VideoEncoderConfig) => ({
+                    supported: avc || !c.codec.startsWith('avc1'),
+                });
+                configure = configure;
+            });
+            const input = { ...mockVideoMeta, fps: 60, codec: 'hvc1.2.4.L153.B0' };
+            const { encodeMeta } = await manager.createEncoder(input, input.codec, vi.fn(), vi.fn());
+            expect(encodeMeta.codec).toBe(expected);
+            expect(input.codec).toBe('hvc1.2.4.L153.B0');
+            expect(configure).toHaveBeenCalledWith(expect.objectContaining({
+                codec: expected, width: 1920, height: 1080, framerate: 60,
+                hardwareAcceleration: 'prefer-hardware',
+                ...(expected.startsWith('avc') ? { bitrateMode: 'variable', latencyMode: 'quality', bitrate: 22_500_000 } : {}),
+            }));
+        });
+    });
+
     describe('createDecoder', () => {
         it('should create VideoDecoder with correct config', () => {
             const onFrame = vi.fn();
@@ -137,11 +166,26 @@ describe('video-codec-manager', () => {
             expect(supportedConfigs[0]?.bitrate).toBeGreaterThanOrEqual(80_000_000);
         });
 
+        it('rejects unsupported source dimensions instead of silently downscaling', async () => {
+            globalThis.VideoEncoder = class {
+                static async isConfigSupported(config: VideoEncoderConfig) {
+                    return { supported: config.width < 3840 };
+                }
+                configure() {}
+                close() {}
+            } as unknown as typeof VideoEncoder;
+
+            const source = { ...mockVideoMeta, width: 3840, height: 2160 };
+            await expect(manager.createEncoder(source, source.codec, vi.fn(), vi.fn()))
+                .rejects.toThrow(/resolution/);
+        });
+
         it('should throw when no codec is supported', async () => {
             globalThis.VideoEncoder = class MockVideoEncoder {
                 static isConfigSupported = vi.fn().mockResolvedValue({ supported: false });
                 state = 'unconfigured';
                 configure() { }
+                close() { }
                 set output(_: any) { }
                 set error(_: any) { }
             } as any;

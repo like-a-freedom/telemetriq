@@ -1,9 +1,9 @@
+import { hasImplicitAvcRange } from './avcRange';
 import type { VideoMeta } from '../../core/types';
 import { ProcessingError } from '../../core/errors';
 import {
     getCodecCandidates,
     estimateTargetBitrate,
-    scaleToMaxArea,
 } from './codecUtils';
 
 export interface VideoCodecManager {
@@ -29,6 +29,15 @@ const HARDWARE_PREFERENCE_ORDER: readonly HardwareAcceleration[] = [
     'no-preference',
     'prefer-software',
 ];
+
+// Safari 27.2 fixed stalls in WebCodecs AVC Main/High. On earlier versions
+// retain the source-first policy, as on other engines.
+function preferSafariAvc(): boolean {
+    const ua = globalThis.navigator?.userAgent ?? '';
+    const version = /Version\/(\d+)\.(\d+)/.exec(ua);
+    if (!version || !ua.includes('Safari/') || !ua.includes('AppleWebKit/')) return false;
+    return Number(version[1]) > 27 || (Number(version[1]) === 27 && Number(version[2]) >= 2);
+}
 
 export function createVideoCodecManager(): VideoCodecManager {
     return {
@@ -75,14 +84,25 @@ export function createVideoCodecManager(): VideoCodecManager {
             onChunk: (chunk: EncodedVideoChunk, metadata?: EncodedVideoChunkMetadata) => void,
             onError: (message: string) => void,
         ): Promise<{ encoder: VideoEncoder; encodeMeta: VideoMeta }> {
+            let safariAvc = false;
             const encoder = new VideoEncoder({
-                output: onChunk,
+                output(chunk, metadata) {
+                    const config = metadata?.decoderConfig;
+                    if (safariAvc && config?.colorSpace?.fullRange && hasImplicitAvcRange(config.description)) {
+                        onChunk(chunk, {
+                            ...metadata,
+                            decoderConfig: { ...config, colorSpace: { ...config.colorSpace, fullRange: false } },
+                        });
+                    } else {
+                        onChunk(chunk, metadata);
+                    }
+                },
                 error: (e: DOMException) => {
                     onError(`Video encoding error: ${e.message}`);
                 },
             });
 
-            let encodeMeta: VideoMeta = { ...meta };
+            const encodeMeta: VideoMeta = { ...meta };
 
             const configureWithCandidates = async (
                 codecCandidates: string[],
@@ -95,6 +115,27 @@ export function createVideoCodecManager(): VideoCodecManager {
                     bitrate: targetBitrate,
                     framerate: targetMeta.fps,
                 };
+
+                // Allow extra bits for AVC relative to HEVC without lowering the
+                // source resolution or frame rate. Stay within the export budget.
+                const avcBitrate = Math.round(targetBitrate * 1.5);
+                const blocks = Math.ceil(common.width / 16) * Math.ceil(common.height / 16);
+                if (/^(hvc1|hev1)/i.test(sourceCodec) && preferSafariAvc()
+                    && avcBitrate <= 140_000_000 && blocks <= 36864 && blocks * targetMeta.fps <= 2073600) {
+                    const candidate: VideoEncoderConfig = {
+                        ...common,
+                        codec: blocks <= 8704 && blocks * targetMeta.fps <= 522240 && avcBitrate <= 62500000
+                            ? 'avc1.64002A' : 'avc1.640034',
+                        hardwareAcceleration: 'prefer-hardware',
+                        bitrateMode: 'variable',
+                        latencyMode: 'quality',
+                        bitrate: avcBitrate,
+                    };
+                    if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
+                        safariAvc = true;
+                        return candidate;
+                    }
+                }
 
                 for (const hardwareAcceleration of HARDWARE_PREFERENCE_ORDER) {
                     for (const codec of codecCandidates) {
@@ -114,19 +155,14 @@ export function createVideoCodecManager(): VideoCodecManager {
             };
 
             const codecCandidates = getCodecCandidates(meta, sourceCodec);
-            let supportedConfig = await configureWithCandidates(codecCandidates, encodeMeta);
+            const supportedConfig = await configureWithCandidates(codecCandidates, encodeMeta);
 
             if (!supportedConfig) {
-                const fallbackMeta = scaleToMaxArea(meta, 2_097_152);
-                encodeMeta = fallbackMeta;
-                const fallbackCandidates = getCodecCandidates(encodeMeta, sourceCodec);
-                supportedConfig = await configureWithCandidates(fallbackCandidates, encodeMeta);
+                encoder.close();
+                throw new ProcessingError('Unable to find a supported codec configuration for this resolution. Try another browser with support for the source resolution.');
             }
 
-            if (!supportedConfig) {
-                throw new ProcessingError('Unable to find a supported codec configuration for this resolution. Try reducing the video size.');
-            }
-
+            encodeMeta.codec = supportedConfig.codec;
             encoder.configure(supportedConfig);
             return { encoder, encodeMeta };
         },

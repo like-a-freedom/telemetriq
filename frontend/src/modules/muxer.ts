@@ -200,7 +200,7 @@ export function createMuxer(): Muxer {
                     target: new BufferTarget(),
                 });
 
-                const videoCodec = decoderConfig?.codec ?? demuxed.videoTrack.codec;
+                const videoCodec = decoderConfig?.codec ?? meta.codec ?? demuxed.videoTrack.codec;
                 const videoSource = new EncodedVideoPacketSource(toMediabunnyVideoCodec(videoCodec) as any);
                 output.addVideoTrack(videoSource, { frameRate: meta.fps });
 
@@ -309,7 +309,7 @@ export function createMuxer(): Muxer {
             });
 
             const videoSource = new EncodedVideoPacketSource(
-                toMediabunnyVideoCodec(demuxed.videoTrack.codec) as any,
+                toMediabunnyVideoCodec(meta.codec ?? demuxed.videoTrack.codec) as any,
             );
             output.addVideoTrack(videoSource, { frameRate: meta.fps });
 
