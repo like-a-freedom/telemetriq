@@ -1,6 +1,54 @@
 import type { ExtendedOverlayConfig, MetricItem, TelemetryFrame } from '../../core/types';
 import type { OverlayContext2D } from '../overlayUtils';
-import { clamp, getStableMetricValue, measureTrackedTextWidth } from '../overlayUtils';
+import { clamp, getStableMetricValue } from '../overlayUtils';
+
+interface TrackedGlyph {
+    character: string;
+    offset: number;
+}
+
+interface TrackedLabelLayout {
+    glyphs: TrackedGlyph[];
+    minLeft: number;
+    maxRight: number;
+    width: number;
+}
+
+// Keep adjacent glyphs apart when an engine reports ink bounds wider than advance
+// (observed in Firefox at small sizes) and share the exact layout between fit and draw.
+function layoutTrackedLabel(
+    ctx: OverlayContext2D,
+    label: string,
+    tracking: number,
+    fontSize: number,
+): TrackedLabelLayout {
+    if (!label) {
+        return { glyphs: [], minLeft: 0, maxRight: 0, width: 0 };
+    }
+    const spacing = fontSize * tracking;
+    let advance = 0;
+    let minLeft = Infinity;
+    let right = -Infinity;
+    const glyphs: TrackedGlyph[] = [];
+    for (const character of Array.from(label)) {
+        const metrics = ctx.measureText(character);
+        const inkLeft = Number.isFinite(metrics.actualBoundingBoxLeft) ? metrics.actualBoundingBoxLeft : 0;
+        const inkRight = Number.isFinite(metrics.actualBoundingBoxRight) ? metrics.actualBoundingBoxRight : metrics.width;
+        const offset = glyphs.length === 0 ? 0 : Math.max(advance, right + inkLeft + 0.1);
+        minLeft = Math.min(minLeft, offset - inkLeft);
+        right = offset + inkRight;
+        advance = offset + metrics.width + spacing;
+        glyphs.push({ character, offset });
+    }
+    const maxRight = Math.max(right, advance - spacing);
+    const leftBound = Number.isFinite(minLeft) ? Math.min(0, minLeft) : 0;
+    return {
+        glyphs,
+        minLeft: leftBound,
+        maxRight,
+        width: maxRight - leftBound,
+    };
+}
 
 function drawTrackedLabel(
     ctx: OverlayContext2D,
@@ -11,21 +59,15 @@ function drawTrackedLabel(
     fontSize: number,
     outline: boolean,
 ): void {
-    const spacing = fontSize * tracking;
-    // Firefox can report ink bounds wider than the glyph advance at small sizes.
-    // Keep adjacent glyphs apart and center the resulting label as a whole.
-    let advance = 0;
-    let right = -Infinity;
-    const glyphs = Array.from(label, character => {
-        const metrics = ctx.measureText(character);
-        const offset = Math.max(advance, right + (metrics.actualBoundingBoxLeft || 0) + 0.1);
-        right = offset + (metrics.actualBoundingBoxRight ?? metrics.width);
-        advance = offset + metrics.width + spacing;
-        return { character, offset };
-    });
-    const left = x - Math.max(right, advance - spacing) / 2;
-    for (const { character, offset } of glyphs) {
-        if (outline) ctx.strokeText(character, left + offset, y);
+    const layout = layoutTrackedLabel(ctx, label, tracking, fontSize);
+    if (!layout.glyphs.length) return;
+    const left = x - (layout.minLeft + layout.maxRight) / 2;
+    if (outline) {
+        for (const { character, offset } of layout.glyphs) {
+            ctx.strokeText(character, left + offset, y);
+        }
+    }
+    for (const { character, offset } of layout.glyphs) {
         ctx.fillText(character, left + offset, y);
     }
 }
@@ -75,18 +117,34 @@ export function renderLFrameLayout(
             ctx.measureText(getStableMetricValue(metric.label)).width);
         if (labelsVisible) {
             ctx.font = `600 ${labelSize}px ${fontFamily}`;
-            labelWidth = Math.max(labelWidth, measureTrackedTextWidth(
+            labelWidth = Math.max(labelWidth, layoutTrackedLabel(
                 ctx,
                 metric.label.toUpperCase(),
                 labelTracking,
                 labelSize,
-            ));
+            ).width);
         }
         ctx.font = `500 ${unitSize}px ${fontFamily}`;
         unitWidth = Math.max(unitWidth, ctx.measureText(metric.unit).width);
     }
     valueSize *= Math.min(1, availableWidth / Math.max(1, valueWidth));
-    if (labelsVisible) labelSize *= Math.min(1, availableWidth / Math.max(1, labelWidth));
+    if (labelsVisible) {
+        labelSize *= Math.min(1, availableWidth / Math.max(1, labelWidth));
+        // Re-measure once at the fitted size in case hinting makes ink bounds non-linear.
+        let fittedLabelWidth = 0;
+        ctx.font = `600 ${labelSize}px ${fontFamily}`;
+        for (const metric of metrics) {
+            fittedLabelWidth = Math.max(fittedLabelWidth, layoutTrackedLabel(
+                ctx,
+                metric.label.toUpperCase(),
+                labelTracking,
+                labelSize,
+            ).width);
+        }
+        if (fittedLabelWidth > availableWidth) {
+            labelSize *= availableWidth / fittedLabelWidth;
+        }
+    }
     unitSize *= Math.min(1, availableWidth / Math.max(1, unitWidth));
 
     const gap = Math.max(2, shortSide * 0.012 * lineSpacing);

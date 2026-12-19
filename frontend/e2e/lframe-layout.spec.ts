@@ -47,7 +47,14 @@ test('LFrame keeps every metric inside the frame without text collisions', async
                     canvas.height = h!;
                     const ctx = canvas.getContext('2d')!;
                     const boxes: { text: string; left: number; right: number; top: number; bottom: number }[] = [];
+                    const opOrder: string[] = [];
+                    const origStroke = ctx.strokeText.bind(ctx);
+                    ctx.strokeText = (text, x, y) => {
+                        opOrder.push(`S:${text}`);
+                        origStroke(text, x, y);
+                    };
                     ctx.fillText = (text, x, y) => {
+                        opOrder.push(`F:${text}`);
                         const bounds = ctx.measureText(text);
                         boxes.push({ text, left: x - bounds.actualBoundingBoxLeft, right: x + bounds.actualBoundingBoxRight,
                             top: y - bounds.actualBoundingBoxAscent, bottom: y + bounds.actualBoundingBoxDescent });
@@ -59,6 +66,35 @@ test('LFrame keeps every metric inside the frame without text collisions', async
                     const expectedText = enabled.reduce((count, metric) =>
                         count + (config.labelStyle === 'hidden' ? 0 : metric.label.length) + 1 + (metric.unit ? 1 : 0), 0);
                     if (boxes.length !== expectedText) failures.push(`${id}: missing text (${boxes.length}/${expectedText})`);
+                    // Verify every label fits within its column's availableWidth (84% of columnWidth).
+                    const shortSide = Math.min(w!, h!);
+                    const padding = shortSide * 0.065;
+                    const rows = w! <= h! ? Math.ceil(enabled.length / 3) : Math.ceil(enabled.length / 6);
+                    const columns = Math.ceil(enabled.length / rows);
+                    const availableWidth = ((w! - padding * 2) / columns) * 0.84;
+                    let boxIndex = 0;
+                    for (const metric of enabled) {
+                        if (config.labelStyle !== 'hidden') {
+                            const labelBoxes = boxes.slice(boxIndex, boxIndex + metric.label.length);
+                            const labelWidth = Math.max(...labelBoxes.map(b => b.right)) - Math.min(...labelBoxes.map(b => b.left));
+                            if (labelWidth > availableWidth + 1.5) {
+                                failures.push(`${id}: label overflow ${metric.label} (${labelWidth.toFixed(1)}>${availableWidth.toFixed(1)})`);
+                            }
+                            boxIndex += metric.label.length;
+                        }
+                        boxIndex += 1 + (metric.unit ? 1 : 0);
+                    }
+                    if (config.textShadow && config.labelStyle !== 'hidden') {
+                        let seenFillForMetric = false;
+                        for (const op of opOrder) {
+                            if (op.startsWith('F:') && op.length === 3) seenFillForMetric = true;
+                            else if (op.startsWith('F:') && op.length > 3) seenFillForMetric = false;
+                            else if (seenFillForMetric && op.startsWith('S:') && op.length === 3) {
+                                failures.push(`${id}: stroke after fill in label (${op})`);
+                                break;
+                            }
+                        }
+                    }
                     for (let i = 0; i < boxes.length; i++) {
                         const a = boxes[i]!;
                         if (a.left < 0 || a.top < 0 || a.right > w! || a.bottom > h!) failures.push(`${id}: outside ${a.text}`);

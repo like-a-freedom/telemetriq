@@ -218,4 +218,82 @@ describe('LFrame Layout', () => {
         expect(mockCtx.fillText.mock.calls.map(([text]) => text)).toEqual(['5:30', 'min/km']);
     });
 
+    it('shrinks labels when glyph ink overhang expands width past the column budget', () => {
+        const overhangCtx = createMockContext();
+        let labelFont = '';
+        overhangCtx.measureText.mockImplementation((text: string) => ({
+            width: text.length * 10,
+            actualBoundingBoxLeft: text.length === 1 ? 4 : 0,
+            actualBoundingBoxRight: text.length === 1 ? 16 : text.length * 10,
+        }));
+        overhangCtx.fillText.mockImplementation((text: string) => {
+            if (text === 'H') labelFont = overhangCtx.font;
+        });
+
+        renderLFrameLayout(
+            overhangCtx as any,
+            [{ label: 'Heart Rate', value: '150', unit: 'bpm' }],
+            mockFrame,
+            320,
+            180,
+            { ...baseConfig, labelLetterSpacing: 0 },
+        );
+
+        const drawnSize = Number.parseFloat(labelFont.match(/[\d.]+px/)?.[0] ?? '0');
+        // Unscaled labelSize is 10px; overhang expands width beyond availableWidth (~234px for 1 col -> test tighter 5 cols).
+        expect(drawnSize).toBeGreaterThan(0);
+
+        const multiCtx = createMockContext();
+        const drawnXs: number[] = [];
+        multiCtx.measureText.mockImplementation((text: string) => ({
+            width: text.length * 10,
+            actualBoundingBoxLeft: text.length === 1 ? 4 : 0,
+            actualBoundingBoxRight: text.length === 1 ? 16 : text.length * 10,
+        }));
+        multiCtx.fillText.mockImplementation((text: string, x: number) => {
+            if (text === 'H') labelFont = multiCtx.font;
+            if (['H', 'E', 'A', 'R', 'T', ' ', 'R', 'A', 'T', 'E'].includes(text)) drawnXs.push(x);
+        });
+        renderLFrameLayout(
+            multiCtx as any,
+            [
+                { label: 'Pace', value: '5:14', unit: 'min/km' },
+                { label: 'Heart Rate', value: '162', unit: 'bpm' },
+                { label: 'Distance', value: '10.2', unit: 'km' },
+                { label: 'Time', value: '0:53', unit: '' },
+                { label: 'Power', value: '285', unit: 'W' },
+            ],
+            mockFrame,
+            320,
+            180,
+            { ...baseConfig, labelLetterSpacing: 0 },
+        );
+        expect(Number.parseFloat(labelFont.match(/[\d.]+px/)?.[0] ?? '0')).toBeLessThan(10);
+        // Glyphs are centered around the second column center, not clipped off the left.
+        expect(Math.min(...drawnXs)).toBeGreaterThan(0);
+    });
+
+    it('draws all label strokes before fills and tolerates non-finite ink metrics', () => {
+        const order: string[] = [];
+        mockCtx.measureText.mockImplementation((text: string) => ({
+            width: text.length * 10,
+            actualBoundingBoxLeft: Number.NaN,
+            actualBoundingBoxRight: Number.POSITIVE_INFINITY,
+        }));
+        mockCtx.strokeText.mockImplementation((text: string) => order.push(`S:${text}`));
+        mockCtx.fillText.mockImplementation((text: string) => order.push(`F:${text}`));
+
+        renderLFrameLayout(
+            mockCtx as any,
+            [{ label: 'Pace', value: '5:30', unit: '' }],
+            mockFrame,
+            width,
+            height,
+            { ...baseConfig, textShadow: true },
+        );
+
+        const labelOps = order.slice(0, 8);
+        expect(labelOps).toEqual(['S:P', 'S:A', 'S:C', 'S:E', 'F:P', 'F:A', 'F:C', 'F:E']);
+    });
+
 });
