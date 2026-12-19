@@ -1,16 +1,19 @@
 import type { TrackPoint, TelemetryFrame } from '../../core/types';
 import { calculateCumulativeDistances } from './distance';
 import { detectPausedPoints } from './pauseDetection';
-import { buildResponsiveMetricProfiles, updateMovingTime, computeCurrentGradePercent } from './pace';
+import { buildResponsiveMetricProfiles, isStationaryGap, updateMovingTime, computeCurrentGradePercent } from './pace';
 import { formatElapsedTime } from './interpolation';
 
 export function buildTelemetryTimeline(points: TrackPoint[]): TelemetryFrame[] {
     if (points.length === 0) return [];
 
     const pausedPoints = detectPausedPoints(points);
+    const stationaryGapsBefore = points.map((point, index) =>
+        index > 0 ? isStationaryGap(points[index - 1]!, point) : false,
+    );
     const distances = calculateCumulativeDistances(points, (index) => pausedPoints[index]!);
     const startTime = points[0]!.time.getTime();
-    const { paceValues, speedKmhValues } = buildResponsiveMetricProfiles(
+    const { paceValues, speedKmhValues, stationaryPoints } = buildResponsiveMetricProfiles(
         points,
         distances,
         pausedPoints,
@@ -19,7 +22,8 @@ export function buildTelemetryTimeline(points: TrackPoint[]): TelemetryFrame[] {
     return _buildRawFrames(
         points,
         distances,
-        pausedPoints,
+        stationaryPoints,
+        stationaryGapsBefore,
         startTime,
         paceValues,
         speedKmhValues,
@@ -30,6 +34,7 @@ function _buildRawFrames(
     points: TrackPoint[],
     distances: number[],
     pausedPoints: boolean[],
+    stationaryGapsBefore: boolean[],
     startTime: number,
     paceValues: Array<number | undefined>,
     speedKmhValues: Array<number | undefined>,
@@ -41,6 +46,7 @@ function _buildRawFrames(
         const point = points[i]!;
         const timeOffset = (point.time.getTime() - startTime) / 1000;
         const isPaused = pausedPoints[i]!;
+        const isStationaryGapBefore = stationaryGapsBefore[i]!;
 
         if (i > 0) {
             movingTimeMs = updateMovingTime(
@@ -49,7 +55,7 @@ function _buildRawFrames(
                 points[i - 1]!,
                 distances[i]!,
                 distances[i - 1]!,
-                isPaused,
+                isPaused || isStationaryGapBefore,
             );
         }
 
@@ -60,6 +66,7 @@ function _buildRawFrames(
             movingTimeMs,
             timeOffset,
             isPaused,
+            isStationaryGapBefore,
             paceValues[i],
             speedKmhValues[i],
             points,
@@ -79,6 +86,7 @@ function _createTelemetryFrame(
     movingTimeMs: number,
     totalElapsedSeconds: number,
     isPaused: boolean,
+    isStationaryGapBefore: boolean,
     paceSecondsPerKm: number | undefined,
     speedKmh: number | undefined,
     points: TrackPoint[],
@@ -105,5 +113,6 @@ function _createTelemetryFrame(
         movingTimeSeconds,
         totalElapsedSeconds,
         isPaused,
+        ...(isStationaryGapBefore ? { isStationaryGapBefore: true } : {}),
     };
 }

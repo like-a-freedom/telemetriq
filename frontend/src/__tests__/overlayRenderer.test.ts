@@ -647,4 +647,31 @@ describe('buildMetrics', () => {
         expect(valuesFor('')).toEqual([]);
         expect(valuesFor(undefined as unknown as string)).toEqual([]);
     });
+
+    it('should display --:-- for Pace and 0.0 km/h for Speed when paused instead of dropping the Pace column', () => {
+        const frame: TelemetryFrame = {
+            timeOffset: 42,
+            paceSecondsPerKm: undefined,
+            speedKmh: 0,
+            distanceKm: 2.5,
+            elapsedTime: '12:34',
+            movingTimeSeconds: 754,
+            isPaused: true,
+        };
+        const config: ExtendedOverlayConfig = {
+            ...DEFAULT_OVERLAY_CONFIG,
+            showPace: true,
+            showSpeed: true,
+            showDistance: true,
+            showTime: true,
+            showHr: false,
+        };
+
+        const items = buildMetrics(frame, config);
+        const paceItem = items.find(item => item.label === 'Pace');
+        const speedItem = items.find(item => item.label === 'Speed');
+
+        expect(paceItem).toEqual({ label: 'Pace', value: '--:--', unit: 'min/km' });
+        expect(speedItem).toEqual({ label: 'Speed', value: '0.0', unit: 'km/h' });
+    });
 });

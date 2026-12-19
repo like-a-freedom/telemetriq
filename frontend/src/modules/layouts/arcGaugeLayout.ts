@@ -30,7 +30,8 @@ export function drawArcGauge(
     const valueWeight = arcGaugeValueWeight(config.valueFontWeight || 'normal');
 
     if (data.pace) {
-        const pace = parsePace(data.pace);
+        const hasNumericPace = /^\d+:\d{2}$/.test(data.pace);
+        const pace = hasNumericPace ? parsePace(data.pace) : Number.NaN;
         const progress = Number.isFinite(pace) ? Math.max(0, Math.min(1, (10 - pace) / 7)) : 0;
         const start = Math.PI;
         const trackEnd = start + Math.PI;

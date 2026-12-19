@@ -1,16 +1,26 @@
 import type { TrackPoint } from '../../core/types';
+import { haversineDistance } from './distance';
 
 export const MAX_CONSECUTIVE_GAP_SECONDS = 5;
 const MEDIAN_SPEED_WINDOW = 5;
-const SEGMENT_SPEED_WINDOW_SECONDS = 7;
+const CENTERED_SPEED_HALF_WINDOW_SECONDS = 2;
 const MAX_PLAUSIBLE_SPEED_MS = 12;
 const GRADE_WINDOW_METERS = 30;
 const MIN_GRADE_DISTANCE_METERS = 10;
 const MAX_PLAUSIBLE_CYCLING_SPEED_MS = 35;
 const SEGMENT_SPIKE_NEIGHBOR_RADIUS = 2;
 const SEGMENT_SPIKE_MIN_DELTA_MS = 1.5;
+/** Speed below 2.0 km/h (30:00 min/km) indicates standing still rather than active running. */
+export const STATIONARY_SPEED_THRESHOLD_MS = 1000 / 1800;
 export const MAX_INTERPOLATED_PACE_GAP_SECONDS = 2;
 export const PACE_DISPLAY_LOOKBACK_SECONDS = 2;
+
+export function isStationaryGap(prevPoint: TrackPoint, currPoint: TrackPoint): boolean {
+    const dt = (currPoint.time.getTime() - prevPoint.time.getTime()) / 1000;
+    if (dt <= MAX_CONSECUTIVE_GAP_SECONDS) return false;
+    const distMeters = haversineDistance(prevPoint.lat, prevPoint.lon, currPoint.lat, currPoint.lon) * 1000;
+    return distMeters / dt < STATIONARY_SPEED_THRESHOLD_MS;
+}
 
 export function median(values: number[]): number | undefined {
     if (values.length === 0) return undefined;
@@ -169,48 +179,59 @@ export function computeMedianPace(
     return pace;
 }
 
+/**
+ * Compute instantaneous speed at `index` using a zero-lag centered ±2s window that
+ * stops at pause boundaries and sparse GPX gaps.
+ * Returns `0` for explicitly stationary points, positive m/s while moving, or
+ * `undefined` when isolated by non-stationary sparse gaps.
+ */
 function _computeSegmentSpeedMs(
     points: TrackPoint[],
     distances: number[],
     pausedPoints: boolean[],
     index: number,
 ): number | undefined {
-    if (index === 0 || pausedPoints[index]) return undefined;
+    if (pausedPoints[index]) return 0;
 
-    let windowStart = index - 1;
-    let movingTimeSeconds = 0;
-
-    for (let j = index - 1; j >= 1; j -= 1) {
-        const segmentDt = (points[j + 1]!.time.getTime() - points[j]!.time.getTime()) / 1000;
-
-        if (segmentDt > MAX_CONSECUTIVE_GAP_SECONDS) break;
-
-        if (!pausedPoints[j]) {
-            movingTimeSeconds += segmentDt;
-            windowStart = j;
-        }
-
-        if (movingTimeSeconds >= SEGMENT_SPEED_WINDOW_SECONDS) break;
+    const centerTimeMs = points[index]!.time.getTime();
+    let left = index;
+    while (left > 0) {
+        const dtSeg = (points[left]!.time.getTime() - points[left - 1]!.time.getTime()) / 1000;
+        if (dtSeg <= 0 || dtSeg > MAX_CONSECUTIVE_GAP_SECONDS || pausedPoints[left]) break;
+        const spanBack = (centerTimeMs - points[left - 1]!.time.getTime()) / 1000;
+        if (left < index && spanBack > CENTERED_SPEED_HALF_WINDOW_SECONDS) break;
+        left -= 1;
+        if (pausedPoints[left]) break;
+        if (spanBack >= CENTERED_SPEED_HALF_WINDOW_SECONDS) break;
     }
 
-    if (windowStart >= index || movingTimeSeconds <= 0) {
-        const singleDt = (points[index]!.time.getTime() - points[index - 1]!.time.getTime()) / 1000;
-        if (singleDt <= 0 || singleDt > MAX_CONSECUTIVE_GAP_SECONDS) return undefined;
-        const singleDistKm = distances[index]! - distances[index - 1]!;
-        if (singleDistKm <= 0) return undefined;
-        const singleSpeedMs = (singleDistKm * 1000) / singleDt;
-        if (!Number.isFinite(singleSpeedMs) || singleSpeedMs <= 0 || singleSpeedMs > MAX_PLAUSIBLE_CYCLING_SPEED_MS) {
-            return undefined;
-        }
-        return singleSpeedMs;
+    let right = index;
+    while (right < points.length - 1) {
+        const dtSeg = (points[right + 1]!.time.getTime() - points[right]!.time.getTime()) / 1000;
+        if (dtSeg <= 0 || dtSeg > MAX_CONSECUTIVE_GAP_SECONDS || pausedPoints[right + 1]) break;
+        const spanForward = (points[right + 1]!.time.getTime() - centerTimeMs) / 1000;
+        if (right > index && spanForward > CENTERED_SPEED_HALF_WINDOW_SECONDS) break;
+        right += 1;
+        if (spanForward >= CENTERED_SPEED_HALF_WINDOW_SECONDS) break;
     }
 
-    const segmentDistanceKm = distances[index]! - distances[windowStart]!;
-    if (segmentDistanceKm <= 0) return undefined;
-
-    const speedMs = (segmentDistanceKm * 1000) / movingTimeSeconds;
-    if (!Number.isFinite(speedMs) || speedMs <= 0 || speedMs > MAX_PLAUSIBLE_CYCLING_SPEED_MS) {
+    if (right <= left) {
+        if (index > 0 && isStationaryGap(points[index - 1]!, points[index]!)) {
+            return 0;
+        }
         return undefined;
+    }
+
+    const totalDt = (points[right]!.time.getTime() - points[left]!.time.getTime()) / 1000;
+    if (totalDt <= 0) return undefined;
+
+    const pathMeters = (distances[right]! - distances[left]!) * 1000;
+    const speedMs = pathMeters / totalDt;
+    if (!Number.isFinite(speedMs) || speedMs > MAX_PLAUSIBLE_CYCLING_SPEED_MS) {
+        return undefined;
+    }
+    if (speedMs < STATIONARY_SPEED_THRESHOLD_MS) {
+        return 0;
     }
 
     return speedMs;
@@ -223,7 +244,7 @@ function _stabilizeSegmentSpeeds(
 
     for (let i = 0; i < segmentSpeeds.length; i++) {
         const currentSpeed = segmentSpeeds[i];
-        if (currentSpeed === undefined) continue;
+        if (currentSpeed === undefined || currentSpeed <= 0) continue;
 
         const neighborhood: number[] = [];
         for (
@@ -233,7 +254,7 @@ function _stabilizeSegmentSpeeds(
         ) {
             if (j === i) continue;
             const value = segmentSpeeds[j];
-            if (value !== undefined) neighborhood.push(value);
+            if (value !== undefined && value > 0) neighborhood.push(value);
         }
 
         if (neighborhood.length < 3) continue;
@@ -251,8 +272,8 @@ function _stabilizeSegmentSpeeds(
         const previousSpeed = i > 0 ? segmentSpeeds[i - 1] : undefined;
         const nextSpeed = i < segmentSpeeds.length - 1 ? segmentSpeeds[i + 1] : undefined;
         const sustainedChange =
-            (previousSpeed !== undefined && Math.abs(currentSpeed - previousSpeed) <= threshold)
-            || (nextSpeed !== undefined && Math.abs(currentSpeed - nextSpeed) <= threshold);
+            (previousSpeed !== undefined && previousSpeed > 0 && Math.abs(currentSpeed - previousSpeed) <= threshold)
+            || (nextSpeed !== undefined && nextSpeed > 0 && Math.abs(currentSpeed - nextSpeed) <= threshold);
 
         if (!sustainedChange) {
             result[i] = neighborhoodMedian;
@@ -269,35 +290,73 @@ export function speedMsToPaceSecondsPerKm(speedMs: number | undefined): number |
     return paceSecondsPerKm;
 }
 
-function _fillMissingMetricValues(
+/**
+ * Fill missing values ONLY for non-stationary points (e.g. moving GPS dropouts),
+ * never leaking active running pace/speed into paused/stationary periods.
+ */
+function _fillMissingNonStationaryValues(
     values: Array<number | undefined>,
+    stationaryPoints: boolean[],
 ): Array<number | undefined> {
     if (values.length === 0) return values;
 
     const result = [...values];
-    const validIndices = _findValidIndices(result);
+    let lastValid: number | undefined;
 
-    if (validIndices.length === 0) return result;
+    for (let i = 0; i < result.length; i += 1) {
+        if (stationaryPoints[i]) {
+            lastValid = undefined;
+            continue;
+        }
+        if (result[i] !== undefined) {
+            lastValid = result[i];
+        } else if (lastValid !== undefined) {
+            result[i] = lastValid;
+        }
+    }
 
-    _extrapolateLeadingValues(result, validIndices);
-    _holdAcrossGaps(result, validIndices);
-    _extrapolateTrailingValues(result, validIndices);
+    let nextValid: number | undefined;
+    for (let i = result.length - 1; i >= 0; i -= 1) {
+        if (stationaryPoints[i]) {
+            nextValid = undefined;
+            continue;
+        }
+        if (result[i] !== undefined) {
+            nextValid = result[i];
+        } else if (nextValid !== undefined) {
+            result[i] = nextValid;
+        }
+    }
 
     return result;
 }
 
-function _holdAcrossGaps(
-    result: Array<number | undefined>,
-    validIndices: number[],
-): void {
-    for (let k = 0; k < validIndices.length - 1; k++) {
-        const left = validIndices[k]!;
-        const right = validIndices[k + 1]!;
-        const leftValue = result[left]!;
-        for (let i = left + 1; i < right; i++) {
-            result[i] = leftValue;
+function _isLocallyStationaryPoint(
+    points: TrackPoint[],
+    distances: number[],
+    index: number,
+): boolean {
+    let checkedAdjacent = 0;
+
+    if (index > 0) {
+        const dtPrev = (points[index]!.time.getTime() - points[index - 1]!.time.getTime()) / 1000;
+        if (dtPrev > 0 && dtPrev <= MAX_CONSECUTIVE_GAP_SECONDS) {
+            checkedAdjacent += 1;
+            const prevSpeed = ((distances[index]! - distances[index - 1]!) * 1000) / dtPrev;
+            if (prevSpeed >= STATIONARY_SPEED_THRESHOLD_MS) return false;
         }
     }
+
+    if (index < points.length - 1) {
+        const dtNext = (points[index + 1]!.time.getTime() - points[index]!.time.getTime()) / 1000;
+        if (dtNext > 0 && dtNext <= MAX_CONSECUTIVE_GAP_SECONDS) {
+            checkedAdjacent += 1;
+            const nextSpeed = ((distances[index + 1]! - distances[index]!) * 1000) / dtNext;
+            if (nextSpeed >= STATIONARY_SPEED_THRESHOLD_MS) return false;
+        }
+    }
+
+    return checkedAdjacent > 0;
 }
 
 export function buildResponsiveMetricProfiles(
@@ -307,23 +366,37 @@ export function buildResponsiveMetricProfiles(
 ): {
     paceValues: Array<number | undefined>;
     speedKmhValues: Array<number | undefined>;
+    stationaryPoints: boolean[];
 } {
+    const initialPaused = points.map((_, index) =>
+        Boolean(pausedPoints[index] || _isLocallyStationaryPoint(points, distances, index)),
+    );
     const rawSegmentSpeeds = points.map((_, index) =>
-        _computeSegmentSpeedMs(points, distances, pausedPoints, index),
+        _computeSegmentSpeedMs(points, distances, initialPaused, index),
+    );
+    const stationaryPoints = rawSegmentSpeeds.map((speedMs, index) =>
+        Boolean(initialPaused[index] || speedMs === 0),
     );
     const stabilizedSegmentSpeeds = _stabilizeSegmentSpeeds(rawSegmentSpeeds);
 
+    const rawPaceValues = stabilizedSegmentSpeeds.map((speedMs, index) =>
+        stationaryPoints[index]
+            ? undefined
+            : (speedMs !== undefined && speedMs > 0 ? speedMsToPaceSecondsPerKm(speedMs) : undefined),
+    );
+    const rawSpeedKmhValues = stabilizedSegmentSpeeds.map((speedMs, index) =>
+        stationaryPoints[index]
+            ? 0
+            : (speedMs !== undefined && speedMs > 0 ? speedMs * 3.6 : undefined),
+    );
+
+    const paceValues = _fillMissingNonStationaryValues(rawPaceValues, stationaryPoints);
+    const speedKmhValues = _fillMissingNonStationaryValues(rawSpeedKmhValues, stationaryPoints);
+
     return {
-        paceValues: _fillMissingMetricValues(
-            stabilizedSegmentSpeeds.map((speedMs) =>
-                speedMs !== undefined ? speedMsToPaceSecondsPerKm(speedMs) : undefined,
-            ),
-        ),
-        speedKmhValues: _fillMissingMetricValues(
-            stabilizedSegmentSpeeds.map((speedMs) =>
-                speedMs !== undefined ? speedMs * 3.6 : undefined,
-            ),
-        ),
+        paceValues,
+        speedKmhValues,
+        stationaryPoints,
     };
 }
 

@@ -64,6 +64,8 @@ export interface TelemetryFrame {
     totalElapsedSeconds?: number;
     /** Whether this frame is in a paused/stationary period */
     isPaused?: boolean;
+    /** Whether the preceding sparse GPX gap (>5s) had negligible movement (watch auto-pause / stop). */
+    isStationaryGapBefore?: boolean;
 }
 
 // ── Overlay configuration types ──────────────────────────────────────────

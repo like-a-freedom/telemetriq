@@ -585,20 +585,29 @@ describe('Telemetry Core', () => {
             ];
 
             const timeline = buildTelemetryTimeline(points);
-            const beforePause = timeline[4]!;
+            const beforePause = timeline[3]!;
 
+            expect(beforePause.isPaused).toBe(false);
             expect(beforePause.paceSecondsPerKm).toBeDefined();
             expect(beforePause.totalElapsedSeconds).toBeDefined();
             const beforePauseTotalElapsedSeconds = beforePause.totalElapsedSeconds!;
 
-            for (const pausedIndex of [5, 6, 7, 8]) {
+            for (const pausedIndex of [4, 5, 6, 7, 8]) {
                 expect(timeline[pausedIndex]!.isPaused).toBe(true);
                 expect(timeline[pausedIndex]!.distanceKm).toBeCloseTo(beforePause.distanceKm, 5);
                 expect(timeline[pausedIndex]!.movingTimeSeconds).toBeCloseTo(beforePause.movingTimeSeconds, 5);
                 expect(timeline[pausedIndex]!.elapsedTime).toBe(beforePause.elapsedTime);
                 expect(timeline[pausedIndex]!.totalElapsedSeconds).toBeGreaterThan(beforePauseTotalElapsedSeconds);
-                expect(timeline[pausedIndex]!.paceSecondsPerKm).toBeCloseTo(beforePause.paceSecondsPerKm!, 5);
+                expect(timeline[pausedIndex]!.paceSecondsPerKm).toBeUndefined();
+                expect(timeline[pausedIndex]!.speedKmh).toBe(0);
             }
+
+            // Mid-pause lookup must also show paused state rather than bleeding pre-pause running pace.
+            const midPauseLookup = getTelemetryAtTime(timeline, 6.5, 0);
+            expect(midPauseLookup).not.toBeNull();
+            expect(midPauseLookup!.isPaused).toBe(true);
+            expect(midPauseLookup!.paceSecondsPerKm).toBeUndefined();
+            expect(midPauseLookup!.speedKmh).toBe(0);
 
             const afterResume = timeline[11]!;
             expect(afterResume.isPaused).toBe(false);
@@ -696,10 +705,9 @@ describe('Telemetry Core', () => {
             expect(frames[1]!.gradePercent).toBeUndefined();
         });
 
-        it('should fill missing pace values by interpolation/extrapolation for smooth output', () => {
-            // First 3 points: stationary (no movement) → raw pace undefined
+        it('should keep leading stationary points paused instead of backfilling active running pace', () => {
+            // First 3 points: stationary (no movement)
             // Then running at ~3 m/s for several seconds → pace defined
-            // fillMissingPaceValues should backfill the first stationary points.
             const t0 = new Date('2024-01-15T10:00:00Z').getTime();
             const points: TrackPoint[] = [
                 // Stationary: same location, 1-second gaps
@@ -716,12 +724,16 @@ describe('Telemetry Core', () => {
             ];
 
             const timeline = buildTelemetryTimeline(points);
-            // Running frames (index 3+) should have pace defined from rolling window
+            // Running frames should have active pace defined
+            expect(timeline[6]!.isPaused).toBe(false);
             expect(timeline[6]!.paceSecondsPerKm).toBeDefined();
-            // Stationary frames (0-2) should be filled via fillMissingPaceValues
-            expect(timeline[0]!.paceSecondsPerKm).toBeDefined();
-            expect(timeline[1]!.paceSecondsPerKm).toBeDefined();
-            expect(timeline[2]!.paceSecondsPerKm).toBeDefined();
+            // Stationary frames at start must not show running pace while standing still
+            expect(timeline[0]!.isPaused).toBe(true);
+            expect(timeline[0]!.paceSecondsPerKm).toBeUndefined();
+            expect(timeline[0]!.speedKmh).toBe(0);
+            expect(timeline[1]!.isPaused).toBe(true);
+            expect(timeline[1]!.paceSecondsPerKm).toBeUndefined();
+            expect(timeline[1]!.speedKmh).toBe(0);
         });
 
         it('should adapt pace dynamically to changing speed profile (not monotonic drift)', () => {
@@ -781,12 +793,14 @@ describe('Telemetry Core', () => {
             }
 
             const timeline = buildTelemetryTimeline(points);
-            // At index 10 the rolling window still sees mostly fast segments.
-            expect(timeline[10]!.paceSecondsPerKm).toBeLessThan(360);
+            // Before the slowdown transition, pace reflects fast running (~5:30/km).
+            expect(timeline[8]!.paceSecondsPerKm).toBeLessThan(360);
 
-            // With a 7-second rolling window the slowdown is fully reflected
-            // once the slow segments dominate the window (around index 14).
-            expect(timeline[14]!.paceSecondsPerKm).toBeGreaterThan(400);
+            // With a zero-lag centered ±2s window, the slowdown is reflected
+            // immediately around the transition (index 10) and settled by index 12.
+            expect(timeline[10]!.paceSecondsPerKm).toBeGreaterThan(360);
+            expect(timeline[12]!.paceSecondsPerKm).toBeGreaterThan(550);
+            expect(timeline[14]!.paceSecondsPerKm).toBeGreaterThan(550);
             expect(timeline[14]!.speedKmh).toBeLessThan(10);
         });
 
@@ -880,10 +894,9 @@ describe('Telemetry Core', () => {
             expect(timeline[3]!.isPaused).toBe(true);
         });
 
-        it('should hold speed across sparse GPX gaps instead of interpolating', () => {
-            // Simulate: athlete runs at a steady pace, then the GPS signal
-            // drops for 89 s.  The gap-filling path must not invent a
-            // blended speed between the pre-gap and post-gap values.
+        it('should mark stationary sparse GPX auto-pause gaps as paused and resume cleanly', () => {
+            // Simulate: athlete runs at a steady pace, then stops for 89 s while
+            // watch auto-pause stops recording GPX points (~2 m drift across 89 s).
             const t0 = new Date('2024-01-15T10:00:00Z').getTime();
             const points = [
                 makePoint(55.0, 37.0, new Date(t0).toISOString()),
@@ -892,24 +905,64 @@ describe('Telemetry Core', () => {
                 makePoint(55.00009, 37.0, new Date(t0 + 3000).toISOString()),
                 makePoint(55.00012, 37.0, new Date(t0 + 4000).toISOString()),
                 makePoint(55.00015, 37.0, new Date(t0 + 5000).toISOString()),
-                // 89 s gap with negligible movement (~2 meters)
+                // 89 s stationary gap with negligible movement (~2 meters)
                 makePoint(55.00017, 37.0, new Date(t0 + 6_000 + 89_000).toISOString()),
-                // Sprint after the gap (1 s apart)
-                makePoint(55.00032, 37.0, new Date(t0 + 96_000).toISOString()),
+                // Resume running after the stop (1 s apart)
+                makePoint(55.00020, 37.0, new Date(t0 + 96_000).toISOString()),
+                makePoint(55.00023, 37.0, new Date(t0 + 97_000).toISOString()),
             ];
 
             const timeline = buildTelemetryTimeline(points);
 
-            // The frame just before the gap (index 5) should be a normal running speed.
+            // Before the stop (index 5): normal running speed.
+            expect(timeline[5]!.isPaused).toBe(false);
             expect(timeline[5]!.speedKmh).toBeGreaterThan(8);
 
-            // The gapped frame (index 6) must hold the last known speed,
-            // NOT blend the pre-gap and post-gap speeds.
-            expect(timeline[6]!.speedKmh).toBeDefined();
-            expect(timeline[6]!.speedKmh).toBeCloseTo(timeline[5]!.speedKmh!, 1);
+            // During the stationary auto-pause gap (t = 50 s): must be paused,
+            // NOT holding the old running pace.
+            const midGap = getTelemetryAtTime(timeline, 50, 0);
+            expect(midGap).not.toBeNull();
+            expect(midGap!.isPaused).toBe(true);
+            expect(midGap!.paceSecondsPerKm).toBeUndefined();
+            expect(midGap!.speedKmh).toBe(0);
+            expect(midGap!.distanceKm).toBeCloseTo(timeline[5]!.distanceKm, 5);
+            expect(midGap!.movingTimeSeconds).toBeCloseTo(timeline[5]!.movingTimeSeconds, 5);
 
-            // The sprint frame should not be smeared backward into the gap.
-            expect(timeline[7]!.speedKmh).toBeGreaterThan(timeline[6]!.speedKmh!);
+            // Resuming at t = 95 s picks up the resumed running pace without bleeding across the stop.
+            const resumed = getTelemetryAtTime(timeline, 95, 0);
+            expect(resumed).not.toBeNull();
+            expect(resumed!.isPaused).toBe(false);
+            expect(resumed!.paceSecondsPerKm).toBeDefined();
+            expect(resumed!.speedKmh).toBeGreaterThan(8);
+        });
+
+        it('should hold last known pace across moving sparse GPX gaps (e.g. tunnel dropout)', () => {
+            // Athlete runs at ~3.33 m/s (5:00/km), GPS drops for 15 s while covering 50 m
+            // (~3.33 m/s average — clearly moving, not stopped), then resumes at ~2.0 m/s.
+            const t0 = new Date('2024-01-15T10:00:00Z').getTime();
+            let lat = 55.0;
+            const points: TrackPoint[] = [makePoint(lat, 37.0, new Date(t0).toISOString())];
+            for (let s = 1; s <= 5; s++) {
+                lat += metersToLatDelta(3.33);
+                points.push(makePoint(lat, 37.0, new Date(t0 + s * 1000).toISOString()));
+            }
+            // 15 s gap covering 50 m (~3.33 m/s, moving through tunnel)
+            lat += metersToLatDelta(50);
+            points.push(makePoint(lat, 37.0, new Date(t0 + 20_000).toISOString()));
+            for (let s = 21; s <= 24; s++) {
+                lat += metersToLatDelta(2.0);
+                points.push(makePoint(lat, 37.0, new Date(t0 + s * 1000).toISOString()));
+            }
+
+            const timeline = buildTelemetryTimeline(points);
+            const preGapPace = timeline[5]!.paceSecondsPerKm!;
+            expect(preGapPace).toBeDefined();
+
+            // Mid-tunnel lookup should NOT pause and should hold pre-gap pace instead of ramping.
+            const midTunnel = getTelemetryAtTime(timeline, 12, 0);
+            expect(midTunnel).not.toBeNull();
+            expect(midTunnel!.isPaused).toBe(false);
+            expect(midTunnel!.paceSecondsPerKm).toBeCloseTo(preGapPace, 1);
         });
 
         it('should not invent pace across sparse gaps when speed is undefined', () => {
@@ -1594,25 +1647,25 @@ describe('Telemetry Core', () => {
         });
 
         it('should reflect acceleration within 2 seconds of transition', () => {
-            // Start slow, then speed up
+            // Start slow (~1.1 m/s), then speed up (~4.4 m/s) monotonically
             const points = [
-                makePoint(55.0, 37.0, '2024-01-15T10:00:00Z'),
-                makePoint(55.0 + 0.00001, 37.0, '2024-01-15T10:00:01Z'),
-                makePoint(55.0 + 0.00002, 37.0, '2024-01-15T10:00:02Z'),
-                makePoint(55.0 + 0.00003, 37.0, '2024-01-15T10:00:03Z'),
-                makePoint(55.0 + 0.00004, 37.0, '2024-01-15T10:00:04Z'),
+                makePoint(55.00000, 37.0, '2024-01-15T10:00:00Z'),
+                makePoint(55.00001, 37.0, '2024-01-15T10:00:01Z'),
+                makePoint(55.00002, 37.0, '2024-01-15T10:00:02Z'),
+                makePoint(55.00003, 37.0, '2024-01-15T10:00:03Z'),
+                makePoint(55.00004, 37.0, '2024-01-15T10:00:04Z'),
                 // Speed up significantly
-                makePoint(55.0, 37.0, '2024-01-15T10:00:05Z'),
-                makePoint(55.0 + 0.00004, 37.0, '2024-01-15T10:00:06Z'),
-                makePoint(55.0 + 0.00008, 37.0, '2024-01-15T10:00:07Z'),
-                makePoint(55.0 + 0.00012, 37.0, '2024-01-15T10:00:08Z'),
-                makePoint(55.0 + 0.00016, 37.0, '2024-01-15T10:00:09Z'),
+                makePoint(55.00008, 37.0, '2024-01-15T10:00:05Z'),
+                makePoint(55.00012, 37.0, '2024-01-15T10:00:06Z'),
+                makePoint(55.00016, 37.0, '2024-01-15T10:00:07Z'),
+                makePoint(55.00020, 37.0, '2024-01-15T10:00:08Z'),
+                makePoint(55.00024, 37.0, '2024-01-15T10:00:09Z'),
             ];
 
             const frames = buildTelemetryTimeline(points);
 
-            const beforeTransition = getTelemetryAtTime(frames, 4.5, 0);
-            const afterTransition = getTelemetryAtTime(frames, 7.5, 0);
+            const beforeTransition = getTelemetryAtTime(frames, 2.5, 0);
+            const afterTransition = getTelemetryAtTime(frames, 6.5, 0);
 
             expect(beforeTransition).not.toBeNull();
             expect(afterTransition).not.toBeNull();

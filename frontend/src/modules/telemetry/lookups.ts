@@ -181,18 +181,30 @@ function _createInterpolatedFrame(
     allFrames: TelemetryFrame[],
 ): TelemetryFrame {
     if (t === 0) {
+        if (beforeFrame.isPaused) {
+            return {
+                ...beforeFrame,
+                isPaused: true,
+                paceSecondsPerKm: undefined,
+                speedKmh: beforeFrame.speedKmh ?? 0,
+            };
+        }
         return {
             ...beforeFrame,
             paceSecondsPerKm: _interpolatePace(allFrames, gpxTime) ?? beforeFrame.paceSecondsPerKm,
         };
     }
 
-    const movingTimeSeconds = _lerp(beforeFrame.movingTimeSeconds, afterFrame.movingTimeSeconds, t);
+    const frameGapSeconds = afterFrame.timeOffset - beforeFrame.timeOffset;
+    const inStationaryGap = frameGapSeconds > MAX_CONSECUTIVE_GAP_SECONDS && Boolean(afterFrame.isStationaryGapBefore);
+    const isPaused = inStationaryGap || Boolean(beforeFrame.isPaused && afterFrame.isPaused);
+    const movingTimeSeconds = inStationaryGap
+        ? beforeFrame.movingTimeSeconds
+        : _lerp(beforeFrame.movingTimeSeconds, afterFrame.movingTimeSeconds, t);
     const totalElapsedSeconds =
         beforeFrame.totalElapsedSeconds !== undefined && afterFrame.totalElapsedSeconds !== undefined
             ? _lerp(beforeFrame.totalElapsedSeconds, afterFrame.totalElapsedSeconds, t)
             : gpxTime;
-    const isPaused = Boolean(beforeFrame.isPaused && afterFrame.isPaused);
 
     return {
         timeOffset: gpxTime,
@@ -200,12 +212,12 @@ function _createInterpolatedFrame(
         longitude: interpolateLongitude(beforeFrame.longitude, afterFrame.longitude, t),
         timestampMs: interpolateOptionalValue(beforeFrame.timestampMs, afterFrame.timestampMs, t),
         hr: _interpolateHeartRate(beforeFrame, afterFrame, t),
-        paceSecondsPerKm: _interpolatePace(allFrames, gpxTime),
-        speedKmh: _interpolateMetric(beforeFrame.speedKmh, afterFrame.speedKmh, t, beforeFrame, afterFrame),
+        paceSecondsPerKm: isPaused ? undefined : _interpolatePace(allFrames, gpxTime),
+        speedKmh: isPaused ? 0 : _interpolateMetric(beforeFrame.speedKmh, afterFrame.speedKmh, t, beforeFrame, afterFrame),
         gradePercent: _interpolateMetric(beforeFrame.gradePercent, afterFrame.gradePercent, t, beforeFrame, afterFrame),
         cadenceRpm: _interpolateDiscrete(beforeFrame.cadenceRpm, afterFrame.cadenceRpm, t, beforeFrame, afterFrame),
         powerWatts: _interpolateDiscrete(beforeFrame.powerWatts, afterFrame.powerWatts, t, beforeFrame, afterFrame),
-        distanceKm: _lerp(beforeFrame.distanceKm, afterFrame.distanceKm, t),
+        distanceKm: inStationaryGap ? beforeFrame.distanceKm : _lerp(beforeFrame.distanceKm, afterFrame.distanceKm, t),
         elevationM: _interpolateElevation(beforeFrame, afterFrame, t),
         elapsedTime: formatElapsedTime(movingTimeSeconds),
         movingTimeSeconds,
@@ -287,11 +299,18 @@ function _collectBackwardWindowMetrics(
     const windowStart = gpxTime - lookbackSeconds;
     const paces: number[] = [];
     const speedsMs: number[] = [];
+    let newerFrame: TelemetryFrame | undefined;
 
     for (let index = endIndex; index >= 0; index -= 1) {
         const frame = frames[index]!;
         if (frame.timeOffset > gpxTime) continue;
         if (frame.timeOffset < windowStart) break;
+        if (frame.isPaused) break;
+        if (newerFrame) {
+            const gap = newerFrame.timeOffset - frame.timeOffset;
+            if (gap > MAX_CONSECUTIVE_GAP_SECONDS || newerFrame.isStationaryGapBefore) break;
+        }
+        newerFrame = frame;
 
         if (frame.paceSecondsPerKm !== undefined) {
             paces.push(frame.paceSecondsPerKm);
@@ -313,6 +332,14 @@ function _interpolatePace(frames: TelemetryFrame[], gpxTime: number): number | u
         indices.before === indices.after || frameGapSeconds === 0
             ? 0
             : (gpxTime - beforeFrame.timeOffset) / frameGapSeconds;
+
+    if (
+        (interpolationFactor === 0 && beforeFrame.isPaused)
+        || (beforeFrame.isPaused && afterFrame.isPaused)
+        || (frameGapSeconds > MAX_CONSECUTIVE_GAP_SECONDS && Boolean(afterFrame.isStationaryGapBefore))
+    ) {
+        return undefined;
+    }
 
     if (frameGapSeconds <= MAX_INTERPOLATED_PACE_GAP_SECONDS) {
         const { paces: backwardPaces, speedsMs: backwardSpeeds } = _collectBackwardWindowMetrics(

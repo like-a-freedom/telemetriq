@@ -206,9 +206,13 @@ function renderLayout(
 export function buildMetrics(frame: TelemetryFrame, config: ExtendedOverlayConfig): MetricItem[] {
     const items: MetricItem[] = [];
 
-    if (config.showPace && frame.paceSecondsPerKm !== undefined && Number.isFinite(frame.paceSecondsPerKm)) {
-        const paceStr = formatPace(frame.paceSecondsPerKm);
-        if (paceStr) items.push({ label: 'Pace', value: paceStr, unit: 'min/km' });
+    if (config.showPace) {
+        if (frame.paceSecondsPerKm !== undefined && Number.isFinite(frame.paceSecondsPerKm)) {
+            const paceStr = formatPace(frame.paceSecondsPerKm);
+            if (paceStr) items.push({ label: 'Pace', value: paceStr, unit: 'min/km' });
+        } else if (frame.isPaused) {
+            items.push({ label: 'Pace', value: '--:--', unit: 'min/km' });
+        }
     }
     if (config.showHr && frame.hr !== undefined && Number.isFinite(frame.hr)) {
         items.push({ label: 'Heart Rate', value: String(frame.hr), unit: 'bpm' });

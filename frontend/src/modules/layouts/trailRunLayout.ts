@@ -10,8 +10,10 @@ interface TrailMetric {
     unit: string;
 }
 
-function formatPace(secondsPerKm: number | undefined): string {
-    if (secondsPerKm === undefined || !Number.isFinite(secondsPerKm)) return 'N/A';
+function formatPace(secondsPerKm: number | undefined, isPaused?: boolean): string {
+    if (secondsPerKm === undefined || !Number.isFinite(secondsPerKm)) {
+        return isPaused ? '--:--' : 'N/A';
+    }
     const totalSeconds = Math.max(0, Math.round(secondsPerKm));
     const min = Math.floor(totalSeconds / 60);
     const sec = totalSeconds % 60;
@@ -27,7 +29,7 @@ function buildTrailColumns(
     if (config.showPace) {
         columns.push({
             label: 'PACE',
-            value: formatPace(frame.paceSecondsPerKm),
+            value: formatPace(frame.paceSecondsPerKm, frame.isPaused),
             unit: 'min/km',
         });
     }

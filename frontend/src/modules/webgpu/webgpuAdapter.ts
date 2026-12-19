@@ -490,9 +490,13 @@ export class WebGPUAdapter {
     if (!overlayCtx) return overlayCanvas;
 
     const lines: string[] = [];
-    if (config.showPace && frame.paceSecondsPerKm !== undefined) {
-      const pace = formatPace(frame.paceSecondsPerKm);
-      if (pace) lines.push(`PACE  ${pace} min/km`);
+    if (config.showPace) {
+      if (frame.paceSecondsPerKm !== undefined) {
+        const pace = formatPace(frame.paceSecondsPerKm);
+        if (pace) lines.push(`PACE  ${pace} min/km`);
+      } else if (frame.isPaused) {
+        lines.push('PACE  --:-- min/km');
+      }
     }
     if (config.showHr && frame.hr !== undefined) {
       lines.push(`HR    ${frame.hr} bpm`);

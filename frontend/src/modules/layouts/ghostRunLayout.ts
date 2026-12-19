@@ -157,7 +157,7 @@ function buildRail(frame: TelemetryFrame, config: ExtendedOverlayConfig): GhostM
     const metrics: GhostMetric[] = [];
     if (config.showPace) metrics.push({ label: 'PACE',
         value: Number.isFinite(frame.paceSecondsPerKm) && frame.paceSecondsPerKm! >= 0
-            ? formatPace(frame.paceSecondsPerKm)! : 'N/A',
+            ? formatPace(frame.paceSecondsPerKm)! : (frame.isPaused ? '--:--' : 'N/A'),
         unit: 'km', reserve: '59:59', pace: true });
     if (config.showDistance) metrics.push({ label: 'DISTANCE', value: finiteValue(frame.distanceKm, 1), unit: 'km', reserve: '999.9' });
     // The reference calls this elapsed, rather than the application's moving time.
