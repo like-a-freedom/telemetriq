@@ -12,11 +12,21 @@ function drawTrackedLabel(
     outline: boolean,
 ): void {
     const spacing = fontSize * tracking;
-    let cursorX = x;
-    for (const character of label) {
-        if (outline) ctx.strokeText(character, cursorX, y);
-        ctx.fillText(character, cursorX, y);
-        cursorX += ctx.measureText(character).width + spacing;
+    // Firefox can report ink bounds wider than the glyph advance at small sizes.
+    // Keep adjacent glyphs apart and center the resulting label as a whole.
+    let advance = 0;
+    let right = -Infinity;
+    const glyphs = Array.from(label, character => {
+        const metrics = ctx.measureText(character);
+        const offset = Math.max(advance, right + (metrics.actualBoundingBoxLeft || 0) + 0.1);
+        right = offset + (metrics.actualBoundingBoxRight ?? metrics.width);
+        advance = offset + metrics.width + spacing;
+        return { character, offset };
+    });
+    const left = x - Math.max(right, advance - spacing) / 2;
+    for (const { character, offset } of glyphs) {
+        if (outline) ctx.strokeText(character, left + offset, y);
+        ctx.fillText(character, left + offset, y);
     }
 }
 
@@ -102,12 +112,11 @@ export function renderLFrameLayout(
             if (labelsVisible) {
                 const label = metric.label.toUpperCase();
                 ctx.font = `600 ${labelSize}px ${fontFamily}`;
-                const labelWidthAtSize = measureTrackedTextWidth(ctx, label, labelTracking, labelSize);
                 ctx.textAlign = 'left';
                 drawTrackedLabel(
                     ctx,
                     label,
-                    x - labelWidthAtSize / 2,
+                    x,
                     y,
                     labelTracking,
                     labelSize,
