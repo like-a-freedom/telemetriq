@@ -141,7 +141,7 @@ it('my template should have correct layout', () => {
 - `backgroundOpacity` - Background transparency (0-1)
 - `fontSizePercent` - Base font size as percentage of height
 - `textShadow` - Enable text shadow
-- `gradientBackground` - Use gradient instead of solid color
+- `gradientBackground` - Use gradient instead of solid color (must render via shared `addSmoothGradientStops(...)` in `src/modules/overlayUtils.ts`; see `DESIGN.md` Overlay Gradient & Fade Rules)
 - `cornerRadius` - Border radius for box layouts
 
 ### Metric Display

@@ -9,6 +9,8 @@ import {
     applyTextShadow,
     measureTrackedTextWidth,
     getMarginLabel,
+    addSmoothGradientStops,
+    OVERLAY_SCRIM_EASE_END_STOP,
 } from '../modules/overlayUtils';
 
 describe('overlay-utils', () => {
@@ -137,6 +139,59 @@ describe('overlay-utils', () => {
         it('should calculate width with letter spacing', () => {
             const width = measureTrackedTextWidth(mockCtx, 'ABC', 0.1, 12);
             expect(width).toBeGreaterThan(0);
+        });
+    });
+
+    describe('addSmoothGradientStops', () => {
+        const collectStops = (
+            startColor: string,
+            endColor: string,
+            options?: Parameters<typeof addSmoothGradientStops>[3],
+        ) => {
+            const stops: Array<[number, string]> = [];
+            const gradient = {
+                addColorStop: (offset: number, color: string) => { stops.push([offset, color]); },
+            } as unknown as CanvasGradient;
+            addSmoothGradientStops(gradient, startColor, endColor, options);
+            return stops;
+        };
+
+        it('generates a monotonic smootherstep ramp across 0 -> 1 for bounded cards', () => {
+            const stops = collectStops('#000000', '#333333');
+            expect(stops.length).toBeGreaterThan(3);
+            expect(stops[0]).toEqual([0, '#000000']);
+            expect(stops[stops.length - 1]).toEqual([1, '#333333']);
+            const red = (c: string) => Number(c.match(/^rgba\((\d+),/)?.[1] ?? '0');
+            for (let i = 2; i < stops.length - 1; i += 1) {
+                expect(red(stops[i]![1])).toBeGreaterThanOrEqual(red(stops[i - 1]![1]));
+            }
+            // Gentle ease-in at the start edge.
+            expect(red(stops[1]![1])).toBeLessThan(0x33 * stops[1]![0] * 0.25);
+        });
+
+        it('holds endColor after easeEndStop for edge-fading scrims', () => {
+            const stops = collectStops('rgba(0,0,0,0)', 'rgba(0,0,0,0.9)', {
+                easeEndStop: OVERLAY_SCRIM_EASE_END_STOP,
+            });
+            expect(stops[0]).toEqual([0, 'rgba(0,0,0,0)']);
+            expect(stops[stops.length - 2]).toEqual([OVERLAY_SCRIM_EASE_END_STOP, 'rgba(0,0,0,0.9)']);
+            expect(stops[stops.length - 1]).toEqual([1, 'rgba(0,0,0,0.9)']);
+        });
+
+        it('preserves the opaque endpoint RGB when fading from transparent', () => {
+            const stops = collectStops('transparent', '#ffffff');
+            expect(stops[1]![1]).toMatch(/^rgba\(255,255,255,/);
+        });
+
+        it('falls back cleanly for unparseable CSS color formats', () => {
+            const stops = collectStops('var(--a)', 'oklch(0.5 0.1 200)', {
+                easeEndStop: OVERLAY_SCRIM_EASE_END_STOP,
+            });
+            expect(stops).toEqual([
+                [0, 'var(--a)'],
+                [OVERLAY_SCRIM_EASE_END_STOP, 'oklch(0.5 0.1 200)'],
+                [1, 'oklch(0.5 0.1 200)'],
+            ]);
         });
     });
 });

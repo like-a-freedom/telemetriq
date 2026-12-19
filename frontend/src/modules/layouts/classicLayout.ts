@@ -1,7 +1,7 @@
 import type { MetricItem } from '../../core/types';
 import type { ExtendedOverlayConfig } from '../../core/types';
 import type { OverlayContext2D } from '../overlayUtils';
-import { clamp, getResolutionTuning, getStableMetricValue } from '../overlayUtils';
+import { addSmoothGradientStops, clamp, getResolutionTuning, getStableMetricValue } from '../overlayUtils';
 
 export function renderClassicLayout(
     ctx: OverlayContext2D,
@@ -146,8 +146,7 @@ function drawBackground(
 
     if (config.gradientBackground && config.gradientStartColor && config.gradientEndColor) {
         const gradient = ctx.createLinearGradient(x, y, x, y + height);
-        gradient.addColorStop(0, config.gradientStartColor);
-        gradient.addColorStop(1, config.gradientEndColor);
+        addSmoothGradientStops(gradient, config.gradientStartColor, config.gradientEndColor);
         ctx.fillStyle = gradient;
     } else {
         ctx.fillStyle = !config.backgroundColor || config.backgroundColor === 'transparent' ? '#000000' : config.backgroundColor;

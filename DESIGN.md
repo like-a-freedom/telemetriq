@@ -354,6 +354,16 @@ Surface hierarchy (dark mode):
 
 Overlays should use shadows and fades only to preserve legibility over video, not as decoration.
 
+### Overlay Gradient & Fade Rules
+
+All Canvas 2D overlay layouts that draw gradient backdrops must use the shared `addSmoothGradientStops(...)` helper in `frontend/src/modules/overlayUtils.ts` rather than raw 2- or 3-stop linear gradients:
+
+- **Easing curve**: Always use C² `smootherstep` (`t³ (t (6t - 15) + 10)`) across 12 intervals (`OVERLAY_GRADIENT_STEPS`) so the transition has zero slope and zero curvature at both ends, eliminating visible edge seams and Mach banding.
+- **Edge-fading video scrims** (e.g., `Horizon`): Anchor the backdrop top well above the first row of text and ease over `0 -> 0.75 -> 1` (`OVERLAY_SCRIM_EASE_END_STOP`), holding `endColor` on `0.75..1` so the top edge melts into footage while labels stay legible on bright daylight scenes.
+- **Bounded card gradients** (e.g., `Classic`): Ease across the full card height (`0 -> 1`) so both top and bottom ends blend evenly without flattening the bottom edge.
+- **Color hygiene**: When fading between a fully transparent stop (`alpha === 0`) and a tinted stop, interpolate using the opaque endpoint's RGB to prevent muddy/dark fringes. Non-hex/rgb(a) CSS color strings fall back cleanly to endpoint stops.
+- **User controls**: Always respect `backgroundOpacity` (including `0`), custom start/end colors, and solid-background mode (`gradientBackground: false`).
+
 ## Shapes
 
 | Token | Value | Usage |
@@ -449,7 +459,7 @@ Required ≠ disabled. Locked is a supported state — do not borrow the same tr
 
 - **Typography**: Bundled Barlow Semi Condensed at weight 600, with explicit text labels for every metric instead of platform-dependent emoji. Compact lines retain the simple corner-overlay identity.
 - **Layout**: All four corners and both layout directions are supported. Real and reserved string widths plus total content height determine a common fit scale; the border is included in safe margins.
-- **Background**: Transparent by default. Optional solid and gradient backgrounds respect the opacity control, including zero. Text color, border and corner-radius settings remain available.
+- **Background**: Transparent by default. Optional solid and gradient backgrounds use the shared `smootherstep` curve (`0 -> 1`) and respect the opacity control, including zero. Text color, border and corner-radius settings remain available.
 
 ### Arc Gauge
 
@@ -479,7 +489,7 @@ Required ≠ disabled. Locked is a supported state — do not borrow the same tr
 
 - **Typography**: Bundled `overlay-trail` family, values and labels at 600, units at 500. All same-role text shares a size; fitting includes actual values, stable numeric reservations, labels and units.
 - **Layout**: Bottom strip with up to six columns in landscape and three in portrait or square frames. Additional metrics wrap into balanced rows, with the final row centered and safe padding on every side.
-- **Readability**: Solid foreground labels and units over a fading backdrop. Background opacity, gradient colors and solid-background mode are respected.
+- **Readability**: Solid foreground labels and units over a fading backdrop anchored above the top row using the shared `smootherstep` scrim ramp (`0 -> 0.75 -> 1`). Background opacity, gradient colors and solid-background mode are respected.
 
 ### Cycling Pro
 

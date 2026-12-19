@@ -202,4 +202,25 @@ describe('Classic Layout', () => {
         expect(rows[1]![2] - rows[0]![2]).toBeGreaterThanOrEqual(fontSize * 1.25);
     });
 
+    it('uses the shared smootherstep multi-stop curve when gradient background is enabled', () => {
+        renderClassicLayout(mockCtx as any, [{ label: 'Pace', value: '5:30', unit: 'min/km' }], width, height, {
+            ...baseConfig,
+            gradientBackground: true,
+            gradientStartColor: 'rgba(0,0,0,0)',
+            gradientEndColor: 'rgba(0,0,0,0.9)',
+            backgroundOpacity: 0.8,
+        });
+
+        expect(mockCtx.createLinearGradient).toHaveBeenCalledTimes(1);
+        const stops = mockCtx.createLinearGradient.mock.results[0]!.value.addColorStop.mock.calls;
+        expect(stops.length).toBeGreaterThan(3);
+        expect(stops[0]).toEqual([0, 'rgba(0,0,0,0)']);
+        expect(stops[stops.length - 1]).toEqual([1, 'rgba(0,0,0,0.9)']);
+        const alphaAt = (stop: [number, string]) => Number(stop[1].match(/,([0-9.]+)\)$/)?.[1] ?? '0');
+        expect(alphaAt(stops[1]!)).toBeLessThan(stops[1]![0] * 0.9 * 0.25);
+        for (let i = 2; i < stops.length - 1; i += 1) {
+            expect(alphaAt(stops[i]!)).toBeGreaterThanOrEqual(alphaAt(stops[i - 1]!));
+        }
+    });
+
 });
