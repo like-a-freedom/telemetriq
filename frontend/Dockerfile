@@ -1,4 +1,4 @@
-FROM oven/bun:alpine AS base
+FROM oven/bun:1.5-alpine AS base
 
 WORKDIR /app
 
@@ -23,7 +23,7 @@ ENV SITE_URL=${SITE_URL}
 RUN bun run build
 
 # Production stage - serve with Caddy
-FROM caddy:2.11.4-alpine AS production
+FROM caddy:2.11.9-alpine AS production
 COPY --from=build /app/dist /usr/share/caddy
 COPY Caddyfile /etc/caddy/Caddyfile
 
