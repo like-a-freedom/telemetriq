@@ -88,19 +88,20 @@ export async function renderAndEncodeFrame(params: RenderFrameParams): Promise<v
     newFrame.close();
 }
 
+export function sampleTimestampUs(sample: { cts: number; timescale: number }): number {
+    const timestamp = (sample.cts / sample.timescale) * 1_000_000;
+    return Number.isFinite(timestamp) ? Math.max(0, Math.round(timestamp)) : 0;
+}
+
 export function createVideoChunk(sample: { cts: number; duration: number; timescale: number; is_rap: boolean; data: ArrayBuffer }): EncodedVideoChunk {
-    const timestampUs = (sample.cts / sample.timescale) * 1_000_000;
     const durationUs = (sample.duration / sample.timescale) * 1_000_000;
-    const sanitizedTimestampUs = Number.isFinite(timestampUs)
-        ? Math.max(0, Math.round(timestampUs))
-        : 0;
     const sanitizedDurationUs = Number.isFinite(durationUs)
         ? Math.max(1, Math.round(durationUs))
         : 1;
 
     return new EncodedVideoChunk({
         type: sample.is_rap ? 'key' : 'delta',
-        timestamp: sanitizedTimestampUs,
+        timestamp: sampleTimestampUs(sample),
         duration: sanitizedDurationUs,
         data: new Uint8Array(sample.data),
     });

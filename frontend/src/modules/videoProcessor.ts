@@ -1,3 +1,4 @@
+import { createFrameOrder } from './videoProcessing/frameOrder';
 import type { TelemetryFrame, ExtendedOverlayConfig, ProcessingProgress, VideoMeta, VideoProcessingProfile } from '../core/types';
 import { ProcessingError } from '../core/errors';
 import { DEFAULT_OVERLAY_CONFIG } from './overlayRenderer';
@@ -326,7 +327,7 @@ export class VideoProcessor {
         const processingState = this.initializeProcessingState(params, processingProfile);
 
         const { encoder, encodeMeta } = await this.setupEncoder(params, processingState);
-        const { decoder, inFlightGate } = this.setupDecoder(
+        const { decoder, inFlightGate, order } = this.setupDecoder(
             params,
             processingState,
             encoder,
@@ -336,7 +337,7 @@ export class VideoProcessor {
         );
 
         await this.activeProfiler.measure('processing', async () => {
-            await this.decodeAllFrames(params, decoder, processingState, inFlightGate, encoder, processingProfile);
+            await this.decodeAllFrames(params, decoder, processingState, inFlightGate, encoder, processingProfile, order);
         });
 
         if (processingState.error) throw processingState.error;
@@ -443,7 +444,7 @@ export class VideoProcessor {
         encodeMeta: VideoMeta,
         canvas: OffscreenCanvas,
         maxInFlightFrameTasks: number,
-    ): { decoder: VideoDecoder; inFlightGate: InFlightSlotGate } {
+    ): { decoder: VideoDecoder; inFlightGate: InFlightSlotGate; order: ReturnType<typeof createFrameOrder> } {
         const ctx = canvas.getContext('2d')!;
         if (encodeMeta.width !== params.videoMeta.width || encodeMeta.height !== params.videoMeta.height) {
             canvas.width = encodeMeta.width;
@@ -452,14 +453,18 @@ export class VideoProcessor {
 
         const inFlightGate = createInFlightSlotGate(maxInFlightFrameTasks);
 
+        const order = createFrameOrder(
+            params.videoSamples,
+            (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightGate),
+        );
         const decoder = this.codecManager.createDecoder(
             params.demuxed.videoTrack.codec,
             params.demuxed.videoTrack.description,
-            (frame) => this.processDecodedFrame(frame, params, state, encoder, encodeMeta, canvas, ctx, inFlightGate),
+            order.push,
             state.recordError,
         );
 
-        return { decoder, inFlightGate };
+        return { decoder, inFlightGate, order };
     }
 
     private processDecodedFrame(
@@ -511,6 +516,7 @@ export class VideoProcessor {
         inFlightGate: InFlightSlotGate,
         encoder: VideoEncoder,
         processingProfile: { maxInFlightFrameTasks: number; codecQueueHighWatermark: number },
+        order: ReturnType<typeof createFrameOrder>,
     ): Promise<void> {
         let framesProcessed = 0;
 
@@ -540,10 +546,12 @@ export class VideoProcessor {
 
             if (!this.abortController.signal.aborted && !state.error) {
                 await decoder.flush();
+                order.flush();
                 await state.frameProcessingQueue;
                 await encoder.flush();
             }
         } finally {
+            order.close();
             closeCodec(decoder, 'VideoDecoder');
             closeCodec(encoder, 'VideoEncoder');
         }
