@@ -18,14 +18,14 @@ test('Thin Line keeps its typography and metrics inside each frame configuration
                 valueSizeMultiplier: 3.3,
                 labelSizeMultiplier: 1.2,
                 labelLetterSpacing: 0.24,
-                labelStyle: 'uppercase',
+                labelStyle: 'uppercase' as const,
             },
             {
                 ...baseConfig,
-                labelStyle: 'hidden',
+                labelStyle: 'hidden' as const,
                 fontSizePercent: 3,
                 valueSizeMultiplier: 2.8,
-                valueFontWeight: 'normal',
+                valueFontWeight: 'normal' as const,
             },
         ];
         const sizes = [

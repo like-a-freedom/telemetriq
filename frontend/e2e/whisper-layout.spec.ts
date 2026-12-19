@@ -21,10 +21,10 @@ test('Whisper keeps enlarged metrics inside every frame configuration', async ({
             },
             {
                 ...baseConfig,
-                labelStyle: 'hidden',
+                labelStyle: 'hidden' as const,
                 fontSizePercent: 3,
                 valueSizeMultiplier: 2.8,
-                valueFontWeight: 'normal',
+                valueFontWeight: 'normal' as const,
                 backgroundOpacity: 0,
             },
         ];

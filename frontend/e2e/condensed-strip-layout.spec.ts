@@ -20,10 +20,10 @@ test('Condensed Strip keeps every enabled metric readable and inside the frame',
             },
             {
                 ...baseConfig,
-                labelStyle: 'hidden',
+                labelStyle: 'hidden' as const,
                 fontSizePercent: 3,
                 valueSizeMultiplier: 2.8,
-                valueFontWeight: 'normal',
+                valueFontWeight: 'normal' as const,
             },
         ];
         const sizes = [

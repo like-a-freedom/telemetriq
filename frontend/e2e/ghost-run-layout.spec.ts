@@ -23,7 +23,7 @@ test('Ghost Run keeps translucent metric panels inside the frame across metrics 
         const sizes = [[320, 180], [320, 568], [360, 640], [640, 360], [884, 151],
             [1080, 1080], [1080, 1920], [1920, 1080], [3840, 2160]];
         const variations = [base, { ...base, fontSizePercent: 8, valueSizeMultiplier: 2.5, labelSizeMultiplier: 1.2 },
-            { ...base, fontSizePercent: 1, labelStyle: 'hidden', textShadow: false }];
+            { ...base, fontSizePercent: 1, labelStyle: 'hidden' as const, textShadow: false }];
         const keys = ['showPace', 'showDistance', 'showTime', 'showHr', 'showElevation', 'showGrade'] as const;
         const failures: string[] = [];
         let cases = 0;
@@ -154,7 +154,7 @@ test('Ghost Run balances painted content inside every panel and keeps a steady r
         type Box = { left: number; right: number; top: number; bottom: number };
         const box = (points: Point[]): Box => ({ left: Math.min(...points.map(p => p.x)), right: Math.max(...points.map(p => p.x)),
             top: Math.min(...points.map(p => p.y)), bottom: Math.max(...points.map(p => p.y)) });
-        const frame = { timeOffset: 1005, totalElapsedSeconds: 1005, paceSecondsPerKm: 326, distanceKm: 2.8,
+        const frame = { timeOffset: 1005, totalElapsedSeconds: 1005, movingTimeSeconds: 1005, elapsedTime: '00:16:45', paceSecondsPerKm: 326, distanceKm: 2.8,
             hr: 156, elevationM: 156, gradePercent: 0.7, timestampMs: Date.UTC(2026, 9, 2, 8, 28) };
         const route = getGhostRunRoute(Array.from({ length: 60 }, (_, i) => ({ ...frame, timeOffset: i * 30,
             distanceKm: i / 59 * 7.5, latitude: 45 + Math.sin(i / 59 * Math.PI * 2) * 0.01,
@@ -307,7 +307,7 @@ test('Ghost Run keeps the heart aligned and separated from heart rate and bpm', 
         await ensureTrailRunFonts();
         const config = { ...getTemplateConfig('ghost-run'), showPace: false, showDistance: false,
             showTime: false, showHr: true, showElevation: false, showGrade: false };
-        const frame = { timeOffset: 0, distanceKm: 0, elapsedTime: '00:00:00', hr: 135 };
+        const frame = { timeOffset: 0, distanceKm: 0, elapsedTime: '00:00:00', movingTimeSeconds: 0, hr: 135 };
         const sizes = [[286, 195], [320, 180], [360, 640], [1188, 669]];
         const output: Array<{ width: number; value: Box; bpm: Box; heart: Box }> = [];
         type Point = { x: number; y: number };
@@ -424,7 +424,7 @@ test('Ghost Run never exposes invalid numbers or invents an elapsed time', async
         for (const pace of [undefined, NaN, Infinity, -Infinity, -30]) {
             text.length = 0;
             ctx.clearRect(0, 0, canvas.width, canvas.height);
-            renderGhostRunLayout(ctx, { timeOffset: NaN, totalElapsedSeconds: NaN, distanceKm: NaN,
+            renderGhostRunLayout(ctx, { timeOffset: NaN, totalElapsedSeconds: NaN, movingTimeSeconds: NaN, elapsedTime: '', distanceKm: NaN,
                 paceSecondsPerKm: pace, hr: Infinity, elevationM: NaN, gradePercent: Infinity },
                 canvas.width, canvas.height, getTemplateConfig('ghost-run'));
             if (text.some((value) => /NaN|Infinity/.test(value))) failures.push(`${pace}: invalid number exposed`);
@@ -434,7 +434,7 @@ test('Ghost Run never exposes invalid numbers or invents an elapsed time', async
             if (text.includes('0:00')) failures.push(`${pace}: invented elapsed time`);
         }
         text.length = 0;
-        renderGhostRunLayout(ctx, { timeOffset: 0, totalElapsedSeconds: 0, distanceKm: 0, paceSecondsPerKm: 314 },
+        renderGhostRunLayout(ctx, { timeOffset: 0, totalElapsedSeconds: 0, movingTimeSeconds: 0, elapsedTime: '00:00:00', distanceKm: 0, paceSecondsPerKm: 314 },
             canvas.width, canvas.height, getTemplateConfig('ghost-run'));
         if (!text.includes('5:14') || !text.includes('0:00') || !text.includes('0.0')) failures.push('valid values lost');
         return failures;
@@ -450,7 +450,7 @@ test('Ghost Run keeps ordinary terrain totals readable in small landscape videos
         const { getTemplateConfig } = await import('/src/modules/templates/registry.ts');
         const { ensureTrailRunFonts } = await import('/src/modules/trailRunFonts.ts');
         await ensureTrailRunFonts();
-        const frame = { timeOffset: 877, totalElapsedSeconds: 877, paceSecondsPerKm: 314, distanceKm: 2.8,
+        const frame = { timeOffset: 877, totalElapsedSeconds: 877, movingTimeSeconds: 877, elapsedTime: '00:14:37', paceSecondsPerKm: 314, distanceKm: 2.8,
             hr: 162, elevationM: 78, gradePercent: -2.1 };
         const route = getGhostRunRoute(Array.from({ length: 60 }, (_, i) => ({ ...frame,
             timeOffset: i * 30, distanceKm: i / 59 * 5.1, latitude: 45 + i * 0.001, longitude: 10 + Math.sin(i / 5) * 0.01,
@@ -484,7 +484,7 @@ test('Ghost Run keeps portrait type and its contrasting edges visible across foo
         const { getTemplateConfig } = await import('/src/modules/templates/registry.ts');
         const { ensureTrailRunFonts } = await import('/src/modules/trailRunFonts.ts');
         await ensureTrailRunFonts();
-        const frame = { timeOffset: 877, totalElapsedSeconds: 877, paceSecondsPerKm: 314, distanceKm: 2.8,
+        const frame = { timeOffset: 877, totalElapsedSeconds: 877, movingTimeSeconds: 877, elapsedTime: '00:14:37', paceSecondsPerKm: 314, distanceKm: 2.8,
             hr: 162, elevationM: 78, gradePercent: -2.1 };
         const failures: string[] = [];
         for (const [w, h] of [[320, 568], [390, 844]]) {
@@ -580,7 +580,7 @@ test('Ghost Run preserves portrait right edges and proportional type up to 4K vi
         const { ensureTrailRunFonts } = await import('/src/modules/trailRunFonts.ts');
         await ensureTrailRunFonts();
         const config = getTemplateConfig('ghost-run');
-        const frame = { timeOffset: 877, totalElapsedSeconds: 877, paceSecondsPerKm: 314, distanceKm: 2.8,
+        const frame = { timeOffset: 877, totalElapsedSeconds: 877, movingTimeSeconds: 877, elapsedTime: '00:14:37', paceSecondsPerKm: 314, distanceKm: 2.8,
             hr: 162, elevationM: 78, gradePercent: -2.1 };
         const route = getGhostRunRoute(Array.from({ length: 60 }, (_, i) => ({ ...frame,
             timeOffset: i * 30, distanceKm: i / 59 * 5.1, latitude: 45 + i * 0.001, longitude: 10 + Math.sin(i / 5) * 0.01,

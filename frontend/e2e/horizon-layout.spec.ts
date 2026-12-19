@@ -43,7 +43,7 @@ test('Horizon keeps every label, value, and unit inside the frame without collis
                 labelSizeMultiplier: 0.25,
                 labelLetterSpacing: 0,
                 lineSpacing: 0.8,
-                labelStyle: 'hidden',
+                labelStyle: 'hidden' as const,
             },
         ];
         const failures: string[] = [];
