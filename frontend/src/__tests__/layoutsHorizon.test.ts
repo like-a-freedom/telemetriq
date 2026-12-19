@@ -94,11 +94,52 @@ describe('Horizon Layout', () => {
         expect(y0).toBeLessThan(y1);
         // The gradient object is what actually paints the backdrop.
         expect(fillStyleAtFillRect).toBe(gradient);
-        expect(gradient.addColorStop.mock.calls).toEqual([
-            [0, 'rgba(0,0,0,0)'],
-            [0.5, 'rgba(0,0,0,0.9)'],
-            [1, 'rgba(0,0,0,0.9)'],
-        ]);
+        const stops = gradient.addColorStop.mock.calls;
+        expect(stops).toHaveLength(3);
+        expect(stops[0]).toEqual([0, 'rgba(0,0,0,0)']);
+        expect(stops[1]![1]).toBe('rgba(0,0,0,0.9)');
+        expect(stops[2]).toEqual([1, 'rgba(0,0,0,0.9)']);
+        const solidStopY = y0 + stops[1]![0] * (y1 - y0);
+        const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
+        expect(solidStopY).toBeLessThan(minTextY);
+    });
+
+    it('keeps the full backdrop above every row in tall portrait and large-font layouts', () => {
+        const metrics: MetricItem[] = [
+            { label: 'Pace', value: '5:14', unit: 'min/km' },
+            { label: 'Heart Rate', value: '162', unit: 'bpm' },
+            { label: 'Distance', value: '10.2', unit: 'km' },
+            { label: 'Time', value: '00:53:22', unit: '' },
+            { label: 'Power', value: '285', unit: 'W' },
+        ];
+        for (const [w, h, overrides] of [
+            [1080, 1920, {}],
+            [1080, 1920, { fontSizePercent: 4.8, valueSizeMultiplier: 4, lineSpacing: 1.5 }],
+            [1920, 1080, { fontSizePercent: 4.8, valueSizeMultiplier: 4, lineSpacing: 1.5 }],
+            [320, 180, {}],
+        ] as Array<[number, number, Partial<ExtendedOverlayConfig>]>) {
+            mockCtx = createMockContext();
+            renderHorizonLayout(mockCtx as any, metrics, w, h, { ...baseConfig, ...overrides });
+            const gradient = mockCtx.createLinearGradient.mock.results[0]!.value;
+            const [, y0, , y1] = mockCtx.createLinearGradient.mock.calls[0]!;
+            const solidStop = gradient.addColorStop.mock.calls[1]![0] as number;
+            const solidStopY = y0 + solidStop * (y1 - y0);
+            const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
+            expect(solidStopY).toBeLessThan(minTextY);
+        }
+
+        // Solid backdrop mode starts right above the top row rather than adding a fade gap.
+        mockCtx = createMockContext();
+        renderHorizonLayout(mockCtx as any, metrics, 1080, 1920, {
+            ...baseConfig,
+            gradientBackground: false,
+        });
+        expect(mockCtx.createLinearGradient).not.toHaveBeenCalled();
+        const [, solidRectY, solidRectW, solidRectH] = mockCtx.fillRect.mock.calls[0]!;
+        const minTextY = Math.min(...mockCtx.fillText.mock.calls.map(([, , y]) => Number(y)));
+        expect(solidRectW).toBe(1080);
+        expect(solidRectY).toBeLessThan(minTextY);
+        expect(solidRectY + solidRectH).toBe(1920);
     });
 
     it('should handle landscape orientation', () => {

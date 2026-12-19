@@ -62,6 +62,21 @@ test('Horizon keeps every label, value, and unit inside the frame without collis
                     ctx.fillRect(0, 0, width!, height!);
 
                     const drawnText: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+                    let gradientY0 = 0;
+                    let gradientY1 = 0;
+                    let fullStop: number | null = null;
+                    const originalCreateLinearGradient = ctx.createLinearGradient.bind(ctx);
+                    ctx.createLinearGradient = (x0, y0, x1, y1) => {
+                        gradientY0 = y0;
+                        gradientY1 = y1;
+                        const grad = originalCreateLinearGradient(x0, y0, x1, y1);
+                        const origAddColorStop = grad.addColorStop.bind(grad);
+                        grad.addColorStop = (offset, color) => {
+                            if (offset > 0 && offset < 1 && fullStop === null) fullStop = offset;
+                            origAddColorStop(offset, color);
+                        };
+                        return grad;
+                    };
                     const originalFillText = ctx.fillText.bind(ctx);
                     ctx.fillText = ((text: string, x: number, y: number, maxWidth?: number) => {
                         const measured = ctx.measureText(text);
@@ -91,6 +106,13 @@ test('Horizon keeps every label, value, and unit inside the frame without collis
 
                     if (outside) failures.push(`${width}x${height}/${mask}: text outside frame`);
                     if (collisions) failures.push(`${width}x${height}/${mask}: text collision`);
+                    if (fullStop !== null && drawnText.length > 0) {
+                        const solidStartY = gradientY0 + fullStop * (gradientY1 - gradientY0);
+                        const minTextTop = Math.min(...drawnText.map((box) => box.top));
+                        if (solidStartY > minTextTop + 0.5) {
+                            failures.push(`${width}x${height}/${mask}: backdrop starts below text (${solidStartY.toFixed(1)}>${minTextTop.toFixed(1)})`);
+                        }
+                    }
                 }
             }
         }

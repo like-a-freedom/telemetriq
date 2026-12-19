@@ -74,19 +74,29 @@ export function renderHorizonLayout(
     const contentHeight = labelSize + valueSize + unitSize + labelGap + gap;
     const totalHeight = rows * contentHeight + (rows - 1) * rowGap;
     const top = h - padding - totalHeight;
-    const backgroundTop = Math.max(0, top - shortSide * 0.16);
+    // Anchor full backdrop opacity above the top row so multi-row and large text
+    // never sit in the transparent fade zone.
+    const topBackdropPadding = Math.max(padding * 0.65, shortSide * 0.025);
+    const solidStartY = Math.max(0, top - topBackdropPadding);
+    const fadeHeight = Math.max(shortSide * 0.16, totalHeight * 0.35);
+    const useGradient = config.gradientBackground !== false;
+    const backgroundTop = useGradient ? Math.max(0, solidStartY - fadeHeight) : solidStartY;
+    const backgroundHeight = h - backgroundTop;
+    const solidStop = backgroundHeight > 0
+        ? clamp((solidStartY - backgroundTop) / backgroundHeight, 0, 1)
+        : 0;
 
     ctx.globalAlpha = Math.max(0, Math.min(1, config.backgroundOpacity));
-    if (config.gradientBackground !== false) {
+    if (useGradient) {
         const gradient = ctx.createLinearGradient(0, backgroundTop, 0, h);
         gradient.addColorStop(0, config.gradientStartColor || 'rgba(0,0,0,0)');
-        gradient.addColorStop(0.5, config.gradientEndColor || 'rgba(0,0,0,0.9)');
+        gradient.addColorStop(solidStop, config.gradientEndColor || 'rgba(0,0,0,0.9)');
         gradient.addColorStop(1, config.gradientEndColor || 'rgba(0,0,0,0.9)');
         ctx.fillStyle = gradient;
     } else {
         ctx.fillStyle = config.backgroundColor || '#000000';
     }
-    ctx.fillRect(0, backgroundTop, w, h - backgroundTop);
+    ctx.fillRect(0, backgroundTop, w, backgroundHeight);
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
