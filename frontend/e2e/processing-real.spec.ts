@@ -152,3 +152,37 @@ test('manual sync adjustment controls should update offset state', async ({ page
     await expect(page.getByTestId('sync-slider')).toContainText(/manual/i);
     await expect(page.getByTestId('process-btn')).toBeVisible();
 });
+
+test('MP4 preserves variable presentation times in both muxers (chromium only)', async ({ page }) => {
+    test.skip(!HAS_FIXTURES, 'Missing real processing fixtures.');
+    await page.goto('/?e2e');
+    const input = page.getByTestId('video-upload').locator('input[type="file"]');
+    await input.setInputFiles(VIDEO_PATH);
+    const results = await input.evaluate(async (element: HTMLInputElement) => {
+        const { createDemuxer } = await import('/src/modules/demuxer.ts');
+        const { createMuxer } = await import('/src/modules/muxer.ts');
+        const demuxer = createDemuxer();
+        const file = element.files![0]!;
+        const media = await demuxer.demux(file);
+        const { codec, description } = media.videoTrack;
+        const key = media.videoSamples.find(sample => sample.is_rap)!;
+        const video = { ...media, audioTrack: undefined, audioSamples: [] };
+        const meta = { width: 640, height: 360, fps: 60, duration: 0.06, codec, fileName: file.name, fileSize: file.size };
+        // At nominal 60 fps, the middle two samples would both round to 1/60 s.
+        const chunks = [0, 16667, 24000, 40000].map(timestamp => new EncodedVideoChunk({
+            type: 'key', timestamp, duration: 16000, data: key.data,
+        }));
+        const muxer = createMuxer();
+        const config = { codec, description, codedWidth: meta.width, codedHeight: meta.height };
+        const buffered = await muxer.muxMp4(video, chunks, config, meta);
+        const stream = await muxer.startStreamingMuxSession(video, meta, new AbortController().signal);
+        for (const chunk of chunks) stream.enqueueVideoChunk(chunk, config);
+        await stream.flushVideoQueue();
+        const streamed = await stream.finalize([]);
+        return Promise.all([buffered, streamed].map(async blob => {
+            const result = await demuxer.demux(new File([blob], 'result.mp4'));
+            return result.videoSamples.map(sample => Math.round(sample.cts * 1000 / sample.timescale));
+        }));
+    });
+    expect(results).toEqual([[0, 17, 24, 40], [0, 17, 24, 40]]);
+});

@@ -202,7 +202,8 @@ export function createMuxer(): Muxer {
 
                 const videoCodec = decoderConfig?.codec ?? meta.codec ?? demuxed.videoTrack.codec;
                 const videoSource = new EncodedVideoPacketSource(toMediabunnyVideoCodec(videoCodec) as any);
-                output.addVideoTrack(videoSource, { frameRate: meta.fps });
+                // A fixed frameRate rounds variable-rate timestamps onto the same tick.
+                output.addVideoTrack(videoSource);
 
                 let audioSource: EncodedAudioPacketSource | undefined;
                 if (includeAudio && demuxed.audioTrack) {
@@ -311,7 +312,8 @@ export function createMuxer(): Muxer {
             const videoSource = new EncodedVideoPacketSource(
                 toMediabunnyVideoCodec(meta.codec ?? demuxed.videoTrack.codec) as any,
             );
-            output.addVideoTrack(videoSource, { frameRate: meta.fps });
+            // Preserve each encoded timestamp, including variable-rate iPhone footage.
+            output.addVideoTrack(videoSource);
 
             let audioSource: EncodedAudioPacketSource | undefined;
             if (demuxed.audioTrack) {

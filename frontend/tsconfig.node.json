@@ -8,7 +8,7 @@
     ],
     "module": "ESNext",
     "types": [
-      "node"
+      "node", "vite/client"
     ],
     "skipLibCheck": true,
     /* Bundler mode */
