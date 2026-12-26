@@ -185,6 +185,7 @@ const webGPUStatus = ref<{
   available: boolean;
 } | null>(null);
 const pageVisible = ref(document.visibilityState === 'visible');
+let cancelNavigation = false;
 
 // Check WebGPU status
 function checkWebGPUStatus() {
@@ -248,7 +249,11 @@ onMounted(async () => {
   }
 
   // The single export owner launches (or adopts) the one active job.
-  exportJob.ensureRunning();
+  const state = exportJob.ensureRunning();
+  if (state.ok && "phase" in state && state.phase === "cancelled") {
+    goBack();
+    return;
+  }
 });
 
 onUnmounted(() => {
@@ -269,6 +274,7 @@ watch(
 );
 
 function cancelProcessing(): void {
+  cancelNavigation = true;
   exportJob.cancelCurrent();
   goBack();
 }
@@ -282,6 +288,17 @@ function goToResult(): void {
   settingsStore.setScreen("result");
   router.push("/result");
 }
+
+// An agent or another caller may cancel the active job while this view is
+// mounted. Restore the preview with the same edits and sync.
+watch(
+  () => exportJob.currentPhase,
+  (phase) => {
+    if (phase === "cancelled" && !cancelNavigation) {
+      goBack();
+    }
+  }
+);
 
 function handleInterruptedStartOver(): void {
   interruptedProcessing.value = null;

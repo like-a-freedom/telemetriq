@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 const push = vi.fn();
 
-const { mockWakeLock } = vi.hoisted(() => {
+const { mockWakeLock, processorControl } = vi.hoisted(() => {
   const isActive = { value: false };
   return {
     mockWakeLock: {
@@ -14,6 +14,10 @@ const { mockWakeLock } = vi.hoisted(() => {
       request: vi.fn().mockResolvedValue(undefined),
       release: vi.fn().mockResolvedValue(undefined),
       ensureVisibilityListener: vi.fn(),
+    },
+    processorControl: {
+      pending: null as Promise<Blob> | null,
+      cancel: null as null | (() => void),
     },
   };
 });
@@ -35,8 +39,11 @@ vi.mock("../composables/useWakeLock", () => ({
 }));
 vi.mock("../modules/videoProcessor", () => ({
   VideoProcessor: class MockVideoProcessor {
-    cancel(): void {}
+    cancel(): void {
+      processorControl.cancel?.();
+    }
     async process(): Promise<Blob> {
+      if (processorControl.pending) return processorControl.pending;
       return new Blob(["processed-video"], { type: "video/mp4" });
     }
   },
@@ -54,6 +61,7 @@ vi.mock("../modules/telemetryCore", () => ({
 }));
 
 import ProcessingView from "../views/ProcessingView.vue";
+import { useExportJob } from "../composables/useExportJob";
 import { useFilesStore } from "../stores/filesStore";
 import { useProcessingStore } from "../stores/processingStore";
 
@@ -64,6 +72,8 @@ describe("ProcessingView", () => {
     mockWakeLock.release.mockReset();
     mockWakeLock.ensureVisibilityListener.mockReset();
     mockWakeLock.isActive.value = false;
+    processorControl.pending = null;
+    processorControl.cancel = null;
     setActivePinia(createPinia());
   });
 
@@ -267,6 +277,94 @@ describe("ProcessingView", () => {
       await flushPromises();
 
       expect(mockWakeLock.release).toHaveBeenCalled();
+    });
+  });
+
+  describe("cancellation from another caller", () => {
+    function setupReadyFiles(): void {
+      const filesStore = useFilesStore();
+      filesStore.videoMeta = {
+        duration: 60,
+        fps: 30,
+        width: 1920,
+        height: 1080,
+        codec: "avc1",
+        fileSize: 1_000_000,
+        fileName: "test.mp4",
+      };
+      filesStore.videoFile = new File([""], "test.mp4", { type: "video/mp4" });
+      filesStore.gpxData = {
+        name: "test",
+        points: [
+          { lat: 55.0, lon: 37.0, time: new Date("2024-01-15T10:00:00Z") },
+        ],
+        metadata: { creator: "test" },
+      };
+      filesStore.gpxFile = new File([""], "test.gpx", {
+        type: "application/gpx+xml",
+      });
+    }
+
+    function startPendingJob(): string {
+      const exportJob = useExportJob();
+      const snapshot = exportJob.snapshotFromCurrentStores();
+      if (!snapshot) throw new Error("expected a snapshot");
+      processorControl.pending = new Promise<Blob>((_resolve, reject) => {
+        processorControl.cancel = () => reject(new Error("cancelled"));
+      });
+      const receipt = exportJob.start(snapshot, {
+        requestId: "view-cancel",
+        allowPartial: false,
+        allowSyncWarning: false,
+        allowMissing: false,
+      });
+      if (!receipt.ok) throw new Error("expected a job receipt");
+      return receipt.jobId;
+    }
+
+    it("returns to preview when an active job is cancelled by a tool", async () => {
+      setupReadyFiles();
+      const jobId = startPendingJob();
+      mount(ProcessingView, {
+        global: { stubs: { ProgressBar: true } },
+      });
+      await flushPromises();
+
+      expect(useExportJob().cancel(jobId)).toMatchObject({ ok: true, phase: "cancelling" });
+      await flushPromises();
+      await flushPromises();
+
+      expect(push).toHaveBeenCalledWith("/preview");
+    });
+
+    it("returns to preview when mounting an already cancelled job", async () => {
+      setupReadyFiles();
+      const jobId = startPendingJob();
+      const exportJob = useExportJob();
+      expect(exportJob.cancel(jobId)).toMatchObject({ ok: true, phase: "cancelling" });
+
+      mount(ProcessingView, {
+        global: { stubs: { ProgressBar: true } },
+      });
+      await flushPromises();
+      await flushPromises();
+
+      expect(push).toHaveBeenCalledWith("/preview");
+    });
+
+    it("does not redirect when the user cancels with the view button", async () => {
+      setupReadyFiles();
+      startPendingJob();
+      const wrapper = mount(ProcessingView, {
+        global: { stubs: { ProgressBar: true } },
+      });
+      await flushPromises();
+
+      await wrapper.get('[data-testid="cancel-btn"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+
+      expect(push.mock.calls.filter(([path]) => path === "/preview")).toHaveLength(1);
     });
   });
 });
