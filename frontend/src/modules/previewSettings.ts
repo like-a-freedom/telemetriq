@@ -225,7 +225,8 @@ export function coverageSeconds(videoSeconds: number, trackSeconds: number, offs
 export function trackSpanSeconds(points: TrackPoint[]): number {
     if (points.length < 2) return 0;
     for (let i = 1; i < points.length; i++) {
-        if (points[i]!.time.getTime() < points[i - 1]!.time.getTime()) return 0;
+        const time = points[i]!.time.getTime();
+        if (!Number.isFinite(time) || time < points[i - 1]!.time.getTime()) return 0;
     }
     const span = (points[points.length - 1]!.time.getTime() - points[0]!.time.getTime()) / 1000;
     return Number.isFinite(span) && span > 0 ? span : 0;

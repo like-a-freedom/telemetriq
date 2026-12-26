@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, markRaw } from 'vue';
 import type { ProcessingProgress } from '../core/types';
 import { createEtaCalculator } from './storeUtils';
 import { BrowserFileSystem } from '../modules/fileSystem';
@@ -108,7 +108,7 @@ export const useProcessingStore = defineStore('processing', () => {
 
     function setResult(blob: Blob): void {
         stopPersistTimer();
-        resultBlob.value = blob;
+        resultBlob.value = markRaw(blob);
         syncResultUrl(blob);
         progress.value = {
             ...progress.value,
@@ -173,7 +173,7 @@ export const useProcessingStore = defineStore('processing', () => {
             const persistedBlob = await resultStorage.readFile(PERSISTED_RESULT_KEY);
             if (!persistedBlob) return;
 
-            resultBlob.value = persistedBlob;
+            resultBlob.value = markRaw(persistedBlob);
             syncResultUrl(persistedBlob);
             processingError.value = null;
             isProcessing.value = false;

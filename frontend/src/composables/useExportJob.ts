@@ -534,6 +534,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
         agentDownloadUrl,
         agentDownloadJobId,
         prepareDownloadUrl,
+        revokeAgentDownloadUrl,
         start,
         startFromCurrentStores,
         snapshotFromCurrentStores,

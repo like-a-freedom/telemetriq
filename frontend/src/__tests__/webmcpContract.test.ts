@@ -386,6 +386,32 @@ describe('project session configure concurrency', () => {
         expect(preview.timeline).toBe(timeline);
     });
 
+    it('reports an aborted preview navigation and keeps upload editable', async () => {
+        const { session, router, settings } = await setupSession();
+        router.beforeEach(() => false);
+        const result = await session.dispatch('open_preview', { revision: session.revision() });
+        expect(result).toMatchObject({ ok: false, code: 'INTERNAL' });
+        expect(settings.isUploadScreen).toBe(true);
+        expect((await inspectOk(session)).phase).toBe('upload');
+    });
+
+    it('reports opening while routing and rejects edits if the files change in transit', async () => {
+        const { session, router, files } = await setupSession();
+        router.beforeEach(() => { files.removeGpx(); });
+        const pending = session.dispatch('open_preview', { revision: session.revision() });
+        expect((await inspectOk(session)).phase).toBe('opening');
+        expect(await pending).toMatchObject({ ok: false, code: 'STALE_REVISION' });
+        expect(router.currentRoute.value.name).toBe('upload');
+    });
+
+    it('expires the inspected revision if the sync policy changes without an offset change', async () => {
+        const { session, revision, sync } = await setupPreviewReady();
+        sync.syncError = 'unable to align';
+        expect(await session.dispatch('configure_preview', {
+            revision, sync: { mode: 'offset', offsetSeconds: 1 },
+        })).toMatchObject({ code: 'STALE_REVISION' });
+    });
+
     it('failed routing surfaces INTERNAL without crashing', async () => {
         const { session, router } = await setupSession();
         const snapshot = await inspectOk(session);

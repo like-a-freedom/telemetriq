@@ -1,9 +1,8 @@
-import { watch } from 'vue';
+import { nextTick, watch } from 'vue';
 import type { Router } from 'vue-router';
 import { captureExportSnapshot, flagsKey } from '../exportJob';
 import type { ExportSnapshot, JobInspection, JobReceipt, NormalizedStartInput } from '../exportJob';
 import { getAllTemplateMetadata } from '../templates';
-import { trackSpanSeconds } from '../previewSettings';
 import type { PreviewSnapshot } from '../previewSettings';
 import { makeFailure, parseCall } from './contract';
 import type { ToolFailure, ToolName, ValidatedCall } from './contract';
@@ -69,56 +68,21 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
     const { router, files, settings, sync, processing, preview, jobs } = deps;
 
     let revision = newSessionId();
-    const fileIds = new WeakMap<object, number>();
-    let nextFileId = 1;
-    const idFor = (value: unknown): number => {
-        if (typeof value !== 'object' || value === null) return 0;
-        let id = fileIds.get(value);
-        if (id === undefined) {
-            id = nextFileId;
-            nextFileId += 1;
-            fileIds.set(value, id);
-        }
-        return id;
-    };
-
-    // Synchronous invalidation: any editable-state change rotates the
-    // revision immediately, so a stale agent edit can never commit.
+    let navigating = false;
+    // Vue compares sources individually. Keep object identity for file inputs
+    // and value equality for the small config so no-op edits retain a revision.
     const stopWatching = watch(
-        () => [
-            idFor(files.videoFile),
-            idFor(files.gpxFile),
-            files.videoFileStatus,
-            files.gpxFileStatus,
-            settings.overlayConfig.templateId,
-            settings.overlayConfig.showHr,
-            settings.overlayConfig.showPace,
-            settings.overlayConfig.showDistance,
-            settings.overlayConfig.showTime,
-            settings.overlayConfig.showSpeed,
-            settings.overlayConfig.showGrade,
-            settings.overlayConfig.showElevation,
-            settings.overlayConfig.showCadence,
-            settings.overlayConfig.showPower,
-            settings.overlayConfig.position,
-            settings.runnerWeightKg,
-            sync.offsetSeconds,
-            sync.isAutoSynced,
-            sync.manualOverrideActive,
-        ].join('|'),
-        () => {
-            revision = newSessionId();
-        },
-        { flush: 'sync' },
-    );
-
-    // Preview initialization and invalidation change the editable lifecycle
-    // state; a revision obtained before it settled must not be reusable.
-    const stopPreviewWatching = watch(
-        () => [preview.isOpening, preview.isReady] as const,
-        () => {
-            revision = newSessionId();
-        },
+        [
+            () => files.videoFile, () => files.gpxFile,
+            () => files.videoMeta, () => files.gpxData,
+            () => files.videoFileStatus, () => files.gpxFileStatus,
+            () => JSON.stringify(settings.overlayConfig),
+            () => settings.runnerWeightKg,
+            () => sync.offsetSeconds, () => sync.isAutoSynced,
+            () => sync.manualOverrideActive, () => sync.syncWarning, () => sync.syncError,
+            () => preview.isOpening, () => preview.isReady,
+        ],
+        () => { revision = newSessionId(); },
         { flush: 'sync' },
     );
 
@@ -165,6 +129,7 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
             return jobs.inspect(call.jobId);
         }
 
+        if (navigating) return { ok: true, phase: 'opening', revision };
         const jobId = jobs?.currentJobId() ?? null;
         if (jobs && jobId) {
             const job = jobs.inspect(jobId);
@@ -218,7 +183,7 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
     }
 
     async function openPreview(call: Extract<ValidatedCall, { name: 'open_preview' }>) {
-        if (jobs?.hasActiveJob()) return makeFailure('BUSY');
+        if (navigating || jobs?.hasActiveJob()) return makeFailure('BUSY');
         if (isPreviewRoute()) {
             // Duplicate open is idempotent: never navigate or re-prepare twice.
             return { ok: true, phase: 'opening' };
@@ -229,15 +194,27 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         const staleFailure = checkRevision(call.revision);
         if (staleFailure) return staleFailure;
 
-        processing.reset();
-        settings.setScreen('preview');
-        void preview.openPreview();
-        await router.push('/preview');
-        return { ok: true, phase: 'opening' };
+        navigating = true;
+        try {
+            await preview.openPreview();
+            if (!preview.isReady || !files.isReady) return stale();
+            const preparedRevision = revision;
+            await router.push('/preview');
+            if (preparedRevision !== revision) {
+                if (isPreviewRoute() && !files.isReady) await router.replace('/');
+                return stale();
+            }
+            if (!isPreviewRoute()) return makeFailure('INTERNAL');
+            processing.reset();
+            settings.setScreen('preview');
+            return { ok: true, phase: 'opening' };
+        } finally {
+            navigating = false;
+        }
     }
 
     function configurePreview(call: Extract<ValidatedCall, { name: 'configure_preview' }>) {
-        if (jobs?.hasActiveJob()) return makeFailure('BUSY');
+        if (navigating || jobs?.hasActiveJob()) return makeFailure('BUSY');
         if (!isPreviewRoute()) return makeFailure('WRONG_PHASE');
         if (preview.isOpening || !preview.isReady) return makeFailure('NOT_READY');
         const staleFailure = checkRevision(call.revision);
@@ -271,8 +248,7 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         const snapshot = preview.inspectPreview();
         if (!snapshot.overlay) return makeFailure('UNKNOWN_TEMPLATE');
 
-        const points = files.gpxData?.points ?? [];
-        if (points.length < 2 || trackSpanSeconds(points) <= 0) {
+        if (snapshot.trackSeconds <= 0) {
             return makeFailure('TRACK_INVALID');
         }
 
@@ -320,7 +296,7 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
             return { ok: true, jobId: replay.jobId, phase: 'starting' };
         }
 
-        if (jobs.hasActiveJob()) return makeFailure('BUSY');
+        if (navigating || jobs.hasActiveJob()) return makeFailure('BUSY');
 
         const staleFailure = checkRevision(call.revision);
         if (staleFailure) return staleFailure;
@@ -341,35 +317,37 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
     async function prepareDownload(call: Extract<ValidatedCall, { name: 'prepare_download' }>) {
         if (!jobs?.prepareDownloadUrl) return makeFailure('RESULT_UNAVAILABLE');
 
-        const prepared = jobs.prepareDownloadUrl(call.jobId);
-        if (!('url' in prepared)) return prepared;
+        const status = jobs.inspect(call.jobId);
+        if (!status.ok) return status;
+        if (status.phase === 'failed') return makeFailure('PROCESSING_FAILED');
+        if (status.phase !== 'ready') return makeFailure('RESULT_UNAVAILABLE');
 
         if (routeName() !== 'result') {
             await router.push('/result');
+            if (routeName() !== 'result') return makeFailure('RESULT_UNAVAILABLE');
         }
 
-        // Recheck identity after navigation before handing out the link.
-        const confirmed = jobs.prepareDownloadUrl(call.jobId);
-        if (!('url' in confirmed)) return confirmed;
+        // Register the link only after navigation succeeded. Vue flushes the
+        // anchor on the next tick, so no wall-clock polling is necessary.
+        const prepared = jobs.prepareDownloadUrl(call.jobId);
+        if (!('url' in prepared)) return prepared;
+        await nextTick();
+        const confirmed = jobs.inspect(call.jobId);
+        if (!confirmed.ok) return confirmed;
 
         const selector = `[data-agent-download="${call.jobId}"]`;
-        if (typeof document !== 'undefined') {
-            let found = false;
-            for (let attempt = 0; attempt < 100; attempt += 1) {
-                if (document.querySelector(selector)) {
-                    found = true;
-                    break;
-                }
-                await new Promise((resolve) => { setTimeout(resolve, 10); });
-            }
-            if (!found) return makeFailure('RESULT_UNAVAILABLE');
+        const anchor = document.querySelector(selector);
+        if (routeName() !== 'result' || !(anchor instanceof HTMLAnchorElement)
+            || anchor.getAttribute('href') !== prepared.url
+            || anchor.download !== `telemetriq-${call.jobId}.mp4`) {
+            return makeFailure('RESULT_UNAVAILABLE');
         }
 
         return {
             ok: true,
             jobId: call.jobId,
             selector,
-            bytes: confirmed.bytes,
+            bytes: prepared.bytes,
             mime: 'video/mp4',
         };
     }
@@ -406,9 +384,6 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         dispatch,
         preflight,
         revision: () => revision,
-        dispose: () => {
-            stopWatching();
-            stopPreviewWatching();
-        },
+        dispose: stopWatching,
     };
 }

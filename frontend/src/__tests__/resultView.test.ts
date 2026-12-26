@@ -493,9 +493,9 @@ describe("ResultView", () => {
       return { jobs, jobId: receipt.ok ? receipt.jobId : "" };
     }
 
-    it("renders a job-bound anchor reusing the inline URL after a ready job", async () => {
+    it("shows only the manual download until a link is requested, then reuses the inline URL", async () => {
       const blob = new Blob(["rendered-video"], { type: "video/mp4" });
-      const { jobId } = await completeJob(blob);
+      const { jobs, jobId } = await completeJob(blob);
       const processingStore = useProcessingStore();
 
       const wrapper = mount(ResultView, {
@@ -504,6 +504,10 @@ describe("ResultView", () => {
       });
       await flushPromises();
 
+      expect(wrapper.find("[data-agent-download]").exists()).toBe(false);
+      expect(processingStore.resultBlob).toBe(blob);
+      expect(jobs.prepareDownloadUrl(jobId)).toMatchObject({ url: processingStore.resultUrl });
+      await flushPromises();
       const anchor = wrapper.find(`[data-agent-download="${jobId}"]`);
       expect(anchor.exists()).toBe(true);
       expect(anchor.attributes("download")).toBe(`telemetriq-${jobId}.mp4`);
@@ -511,7 +515,7 @@ describe("ResultView", () => {
       wrapper.unmount();
     });
 
-    it("reveals the agent anchor when the owned job becomes ready after mount", async () => {
+    it("allows preparation once an owned job becomes ready after mount", async () => {
       seedReadyFiles();
       const jobs = useExportJob();
       const receipt = jobs.startFromCurrentStores();
@@ -532,6 +536,9 @@ describe("ResultView", () => {
       await flush();
       await flushPromises();
 
+      expect(wrapper.find("[data-agent-download]").exists()).toBe(false);
+      jobs.prepareDownloadUrl(jobId);
+      await flushPromises();
       const anchor = wrapper.find(`[data-agent-download="${jobId}"]`);
       expect(anchor.exists()).toBe(true);
       expect(anchor.attributes("download")).toBe(`telemetriq-${jobId}.mp4`);
@@ -605,6 +612,20 @@ describe("ResultView", () => {
       expect(createdForJob).toBeGreaterThan(0);
     });
 
+    it("releases a temporary link on route exit without discarding the MP4", async () => {
+      vi.spyOn(browserCapabilities, "shouldAvoidInlineResultPreview").mockReturnValue(true);
+      const revoke = vi.spyOn(URL, "revokeObjectURL");
+      const { jobs, jobId } = await completeJob(new Blob(["video"]));
+      const wrapper = mount(ResultView, { global: { stubs: { FileInfo: true } } });
+      jobs.prepareDownloadUrl(jobId);
+      const url = jobs.agentDownloadUrl;
+      wrapper.unmount();
+      expect(revoke).toHaveBeenCalledWith(url);
+      expect(jobs.agentDownloadUrl).toBeNull();
+      expect(jobs.inspect(jobId)).toMatchObject({ phase: "ready" });
+      expect(jobs.prepareDownloadUrl(jobId)).toHaveProperty("url");
+    });
+
     it("session prepare_download navigates and returns the selector receipt", async () => {
       const blob = new Blob(["rendered-video"], { type: "video/mp4" });
       const { jobs, jobId } = await completeJob(blob);
@@ -636,6 +657,12 @@ describe("ResultView", () => {
         jobs,
       });
 
+      const unblock = memoryRouter.beforeEach(() => false);
+      expect(await session.dispatch("prepare_download", { jobId })).toMatchObject({
+        ok: false, code: "RESULT_UNAVAILABLE",
+      });
+      expect(jobs.agentDownloadUrl).toBeNull();
+      unblock();
       const result = await session.dispatch("prepare_download", { jobId });
       expect(result).toEqual({
         ok: true,

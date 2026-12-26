@@ -322,6 +322,28 @@ describe('useProjectPreview shared operations', () => {
         if (!result.ok) expect(result.code).toBe('NO_OVERLAP');
     });
 
+    it('keeps manual sync across weight edits but never applies it to a new pair', async () => {
+        const files = seedFiles(makePoints(), { startTime: new Date(0) });
+        const preview = useProjectPreview();
+        await preview.openPreview();
+        useSyncStore().setManualOffset(7);
+        useSettingsStore().setRunnerWeight(70);
+        await preview.openPreview();
+        expect(preview.inspectPreview().sync).toMatchObject({ mode: 'manual', offsetSeconds: 7 });
+
+        files.gpxFile = new File(['<gpx/>'], 'new.gpx');
+        files.gpxData = { name: 'New', points: makePoints(8), metadata: {} };
+        await preview.openPreview();
+        expect(preview.inspectPreview().sync).toMatchObject({ mode: 'auto', offsetSeconds: 0 });
+    });
+
+    it('rejects invalid interior timestamps even when the endpoints are valid', async () => {
+        const points = makePoints();
+        points[1]!.time = new Date(NaN);
+        seedFiles(points);
+        expect(useProjectPreview().trackSeconds).toBe(0);
+    });
+
     it('clearing inputs clears the prepared timeline', async () => {
         const files = seedFiles(makePoints());
         const preview = useProjectPreview();

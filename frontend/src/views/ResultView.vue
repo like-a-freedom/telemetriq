@@ -93,7 +93,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import {
   useFilesStore,
@@ -134,25 +134,9 @@ const showInlinePreview = computed(
 
 const exportJob = useExportJob();
 
-/** Job-bound agent download exists only for the owned, ready job. */
-const agentJobId = computed(() => {
-  const jobId = exportJob.currentJobId();
-  // Read the reactive phase so the anchor appears when a mounted view
-  // observes the job finishing, not only when the job was already ready.
-  const phase = exportJob.currentPhase;
-  if (!jobId || phase !== "ready") return null;
-  const status = exportJob.inspect(jobId);
-  return status.ok && status.phase === "ready" ? jobId : null;
-});
-
-const agentDownloadHref = computed(() => {
-  const jobId = agentJobId.value;
-  if (!jobId) return null;
-  if (exportJob.agentDownloadJobId === jobId && exportJob.agentDownloadUrl) {
-    return exportJob.agentDownloadUrl;
-  }
-  return processingStore.resultUrl;
-});
+const agentJobId = computed(() => exportJob.agentDownloadJobId);
+const agentDownloadHref = computed(() => exportJob.agentDownloadUrl);
+onUnmounted(() => exportJob.revokeAgentDownloadUrl());
 
 onMounted(async () => {
   // Restore persisted result if navigating directly to result page

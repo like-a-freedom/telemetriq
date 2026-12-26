@@ -38,6 +38,9 @@ function makeFakeWindow(isTopLevel = true) {
             list.push(cb);
             listeners.set(type, list);
         },
+        removeEventListener: (type: string, cb: (e: { persisted?: boolean }) => void) => {
+            listeners.set(type, (listeners.get(type) ?? []).filter(listener => listener !== cb));
+        },
         emit: (type: string, event: { persisted?: boolean } = {}) => {
             for (const cb of listeners.get(type) ?? []) cb(event);
         },
@@ -223,6 +226,21 @@ describe('installWebMcp', () => {
         win.emit('pageshow', { persisted: true });
         await settle();
         expect(modelContext.calls).toHaveLength(14);
+    });
+
+    it('does not deliver an in-flight reply to a restored document or retain disposed listeners', async () => {
+        const win = makeFakeWindow();
+        const modelContext = makeFakeModelContext();
+        const dispose = installWebMcp(session, { enabled: true, modelContext, window: win });
+        await settle();
+        const output = modelContext.calls[0]!.tool.execute({});
+        win.emit('pagehide');
+        win.emit('pageshow', { persisted: true });
+        expect(JSON.parse(await output)).toMatchObject({ code: 'NOT_READY' });
+        await settle();
+        dispose();
+        expect(win.listenerCount('pageshow')).toBe(0);
+        expect(win.listenerCount('pagehide')).toBe(0);
     });
 
     it('never throws when registration rejects', async () => {

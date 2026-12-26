@@ -44,8 +44,16 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
     const isReady = ref(false);
     let prepared: PreparedPair | null = null;
 
+    // Alignment belongs to one pair. Rebuilding the power estimate alone
+    // must keep the user's manual alignment.
     watch(
-        () => [filesStore.videoFile, filesStore.gpxData, settingsStore.runnerWeightKg] as const,
+        [() => filesStore.videoFile, () => filesStore.gpxFile, () => filesStore.gpxData],
+        () => syncStore.reset(),
+        { flush: 'sync' },
+    );
+
+    watch(
+        () => [filesStore.videoFile, filesStore.gpxFile, filesStore.gpxData, settingsStore.runnerWeightKg] as const,
         () => {
             timeline.value = null;
             isReady.value = false;
@@ -108,13 +116,17 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
         filesStore.gpxData ? trackSpanSeconds(filesStore.gpxData.points) : 0,
     );
 
+    // Polling and overlay edits reuse the same track summary.
+    const metrics = computed(() => presentMetrics(timeline.value ?? []));
+    const powerSource = computed<PreviewSnapshot['powerSource']>(() => {
+        if (hasNativePowerData(filesStore.gpxData?.points ?? [])) return 'recorded';
+        return metrics.value.includes('power') ? 'estimated' : 'absent';
+    });
+
     function inspectPreview(): PreviewSnapshot {
         const config = settingsStore.overlayConfig;
-        const frames = timeline.value ?? [];
-        const present = presentMetrics(frames);
+        const present = [...metrics.value];
         const enabled = enabledMetrics(config);
-        const points = filesStore.gpxData?.points ?? [];
-
         const overlay = isNamedTemplateId(config.templateId)
             ? {
                 templateId: config.templateId,
@@ -124,14 +136,6 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
                     : {}),
             }
             : null;
-
-        const powerSource: PreviewSnapshot['powerSource'] = hasNativePowerData(points)
-            ? 'recorded'
-            : frames.some(
-                (frame) => typeof frame.powerWatts === 'number' && Number.isFinite(frame.powerWatts),
-            )
-                ? 'estimated'
-                : 'absent';
 
         const isManual = syncStore.manualOverrideActive;
         const videoDuration = filesStore.videoMeta?.duration ?? 0;
@@ -147,7 +151,7 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
             trackSeconds: trackSeconds.value,
             overlay,
             present,
-            powerSource,
+            powerSource: powerSource.value,
             missing: enabled.filter((metric) => !present.includes(metric)),
             sync: {
                 mode: isManual ? 'manual' : 'auto',

@@ -23,6 +23,7 @@ export interface WindowLike {
     top: unknown;
     /** Explicitly false only outside secure contexts (real browsers). */
     isSecureContext?: boolean;
+    removeEventListener?(type: string, listener: (event: { persisted?: boolean }) => void): void;
     addEventListener(
         type: string,
         listener: (event: { persisted?: boolean }) => void,
@@ -113,11 +114,10 @@ export function installWebMcp(
                     inputSchema: descriptor.inputSchema,
                     ...(descriptor.readOnlyHint ? { annotations: { readOnlyHint: true } } : {}),
                     execute: async (input: unknown, context?: { signal?: AbortSignal }) => {
-                        if (gen !== generation || !ready || signal.aborted || context?.signal?.aborted) {
-                            return failureText();
-                        }
+                        const active = () => gen === generation && ready && !signal.aborted && !context?.signal?.aborted;
+                        if (!active()) return failureText();
                         const result = await session.dispatch(descriptor.name, input ?? {});
-                        return JSON.stringify(result);
+                        return active() ? JSON.stringify(result) : failureText();
                     },
                 };
                 await modelContext.registerTool(tool, { signal });
@@ -152,16 +152,17 @@ export function installWebMcp(
         }
     }
 
-    win.addEventListener('pagehide', () => {
-        unbind();
-    });
-    win.addEventListener('pageshow', (event) => {
-        if (manuallyDisposed || !event.persisted) return;
+    function restore(event: { persisted?: boolean }): void {
+        if (manuallyDisposed || !event.persisted || controller) return;
         void bind(generation);
-    });
+    }
+    win.addEventListener('pagehide', unbind);
+    win.addEventListener('pageshow', restore);
 
     return () => {
         manuallyDisposed = true;
+        win.removeEventListener?.('pagehide', unbind);
+        win.removeEventListener?.('pageshow', restore);
         unbind();
     };
 }

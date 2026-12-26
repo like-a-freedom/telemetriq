@@ -471,7 +471,11 @@ test.describe('Direct WebMCP export', () => {
             selector: `[data-agent-download="${jobId}"]`,
         });
         expect(prepared.bytes).toBe(ready.bytes);
-        await expect(page.locator(prepared.selector!)).toBeVisible();
+        const anchor = page.locator(prepared.selector!);
+        await expect(anchor).toBeVisible();
+        await expect(anchor).toHaveAttribute('download', `telemetriq-${jobId}.mp4`);
+        await expect(anchor).toHaveAttribute('href', /^blob:/);
+        expect(await callTool<DownloadReceipt>(page, 'prepare_download', { jobId })).toEqual(prepared);
 
         const savedPath = testInfo.outputPath(`agent-${jobId}.mp4`);
         fs.mkdirSync(path.dirname(savedPath), { recursive: true });
@@ -500,6 +504,15 @@ test.describe('Direct WebMCP export', () => {
         expect(media).toMatchObject({ videoCodec: 'avc', audioCodec: 'aac', width: 640, height: 360 });
         expect(media.duration).not.toBeNull();
         expect(Math.abs(media.duration! - 3)).toBeLessThanOrEqual(1 / 30);
+
+        await page.getByTestId('start-over-btn').click();
+        await expect(page.getByTestId('start-over-btn')).toHaveCount(0);
+        expect(await callTool<DownloadReceipt>(page, 'prepare_download', { jobId }))
+            .toMatchObject({ ok: false, code: 'JOB_EXPIRED' });
+        expect(await callTool<Inspection>(page, 'start_export', {
+            revision: configured.revision,
+            requestId: 'acceptance-run-01',
+        })).toMatchObject({ ok: false, code: 'JOB_EXPIRED' });
 
         // Same-browser control: identical settings through ordinary UI controls.
         const uiRun = await runUiOnlyExport(browser, testInfo);
