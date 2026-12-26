@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-26
+
+### Fixed
+
+- `start_export` idempotent replay now returns the acceptance phase (`starting`) like the initial receipt, while `inspect_project` continues to report the live job phase.
+- Raised the coverage-instrumented NV12 blend performance budget so shared CI runners no longer fail the release pipeline on instrumentation noise.
+
 ## [1.6.0] - 2026-12-26
 
 ### Added
@@ -97,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The production build includes all required site assets and resolves the web
   manifest from the configured base path.
 
+[1.6.1]: https://github.com/like-a-freedom/telemetriq/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.3.0...v1.4.0
