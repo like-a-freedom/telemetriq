@@ -199,12 +199,15 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
             }
         }
 
-        const before = JSON.stringify({
+        const editState = () => JSON.stringify({
             overlay: settingsStore.overlayConfig,
             offset: syncStore.offsetSeconds,
             autoSynced: syncStore.isAutoSynced,
             manual: syncStore.manualOverrideActive,
+            warning: syncStore.syncWarning,
+            error: syncStore.syncError,
         });
+        const before = editState();
 
         // One synchronous turn: overlay and sync move together.
         settingsStore.overlayConfig = nextOverlay;
@@ -222,14 +225,7 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
             );
         }
 
-        const after = JSON.stringify({
-            overlay: settingsStore.overlayConfig,
-            offset: syncStore.offsetSeconds,
-            autoSynced: syncStore.isAutoSynced,
-            manual: syncStore.manualOverrideActive,
-        });
-
-        return { ok: true, changed: before !== after, snapshot: inspectPreview() };
+        return { ok: true, changed: before !== editState(), snapshot: inspectPreview() };
     }
 
     return {

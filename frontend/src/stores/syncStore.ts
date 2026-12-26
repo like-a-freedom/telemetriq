@@ -49,8 +49,6 @@ export const useSyncStore = defineStore('sync', () => {
         }
 
         isAutoSyncing.value = true;
-        syncError.value = null;
-        syncWarning.value = null;
 
         try {
             const result = autoSync(
@@ -64,14 +62,13 @@ export const useSyncStore = defineStore('sync', () => {
             autoSyncOffsetSeconds.value = result.offsetSeconds;
             manualOverrideActiveRef.value = false;
 
-            if (result.warning) {
-                syncWarning.value = result.warning;
-            }
-
-            if (!result.autoSynced) {
-                syncError.value = 'Auto-sync failed. Use manual adjustment.';
-            }
+            // Publish only the final diagnostic. Clearing and reapplying a
+            // warning would invalidate an unchanged project revision.
+            syncWarning.value = result.warning ?? null;
+            syncError.value = result.autoSynced ? null : 'Auto-sync failed. Use manual adjustment.';
         } catch (err) {
+            manualOverrideActiveRef.value = false;
+            syncWarning.value = null;
             syncError.value = formatErrorMessage(err);
             syncConfig.value = { ...DEFAULT_SYNC_CONFIG };
             autoSyncOffsetSeconds.value = 0;

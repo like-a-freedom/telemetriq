@@ -375,6 +375,23 @@ describe('project session configure concurrency', () => {
         if (result.ok) expect(result.revision).toBe(revision);
     });
 
+    it('preserves the revision when explicit auto reports the same diagnostic', async () => {
+        const { session, revision } = await setupPreviewReady();
+        const result = await session.dispatch('configure_preview', { revision, sync: { mode: 'auto' } });
+        expect(result).toMatchObject({ ok: true, changed: false, revision, sync: { hasError: true } });
+    });
+
+    it('reports a change when auto clears an error at the same offset', async () => {
+        const { session, preview, router, sync } = await setupSession({ videoOverrides: { startTime: new Date(0) } });
+        await preview.openPreview();
+        await router.push('/preview');
+        sync.syncError = 'interrupted';
+        const revision = session.revision();
+        const result = await session.dispatch('configure_preview', { revision, sync: { mode: 'auto' } });
+        expect(result).toMatchObject({ ok: true, changed: true, sync: { hasError: false } });
+        expect(result.revision).not.toBe(revision);
+    });
+
     it('duplicate open_preview is idempotent on the preview route', async () => {
         const { session, router, preview } = await setupPreviewReady();
         const snapshot = await inspectOk(session);
