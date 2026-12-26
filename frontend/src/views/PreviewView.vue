@@ -162,6 +162,7 @@ import { useRouter } from "vue-router";
 import { useFilesStore, useSyncStore, useSettingsStore } from "../stores";
 import { useTemplateCapabilities } from "../composables/useTemplateCapabilities";
 import { useProjectPreview } from "../composables/useProjectPreview";
+import { useExportJob } from "../composables/useExportJob";
 import { getGpxTimeRange } from "../modules/syncEngine";
 import type { ExtendedOverlayConfig } from "../core/types";
 import type { MetricType } from "../modules/templates";
@@ -362,7 +363,9 @@ function goBack(): void {
 
 function startProcessing(): void {
   settingsStore.setScreen("processing");
-  router.push("/processing");
+  // Same single export owner the agent start_export tool uses; it
+  // reserves the job synchronously and navigates to /processing.
+  useExportJob().startFromCurrentStores();
 }
 
 function onManualOffsetChange(offsetSeconds: number): void {

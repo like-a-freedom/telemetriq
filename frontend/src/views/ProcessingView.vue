@@ -39,7 +39,7 @@
     </div>
 
     <!-- WakeLock indicator -->
-    <div v-if="wakeLock.isActive" class="processing-view__wakelock-badge">
+    <div v-if="exportJob.wakeLockActive" class="processing-view__wakelock-badge">
       <span>🔒 Screen wake lock active</span>
     </div>
 
@@ -157,20 +157,10 @@ import {
   useFilesStore,
   useProcessingStore,
   useSettingsStore,
-  useSyncStore,
 } from "../stores";
-import { normalizeProcessingError } from "../stores/storeUtils";
-import { buildTelemetryTimeline } from "../modules/telemetryCore";
-import { VideoProcessor } from "../modules/videoProcessor";
-import {
-  WorkerVideoProcessor,
-  canUseVideoProcessingWorker,
-  type VideoProcessingRunner,
-} from "../modules/videoProcessing/workerRunner";
-import { preparePointsWithPower } from "../modules/telemetry/powerEstimator";
 import { getWebGPUStatus, toggleWebGPU } from "../modules/webgpu";
 import { useSeo } from "../composables/useSeo";
-import { useWakeLock } from "../composables/useWakeLock";
+import { useExportJob } from "../composables/useExportJob";
 
 import ProgressBar from "../components/ProgressBar.vue";
 
@@ -185,19 +175,16 @@ const router = useRouter();
 const filesStore = useFilesStore();
 const processingStore = useProcessingStore();
 const settingsStore = useSettingsStore();
-const syncStore = useSyncStore();
-const processorRef = ref<VideoProcessingRunner | null>(null);
+const exportJob = useExportJob();
 const isE2E =
   new URLSearchParams(window.location.search).has("e2e") ||
   window.sessionStorage.getItem("e2e-mode") === "1";
-const hasStarted = ref(false);
 const webGPUStatus = ref<{
   supported: boolean;
   enabled: boolean;
   available: boolean;
 } | null>(null);
 const pageVisible = ref(document.visibilityState === 'visible');
-const wakeLock = useWakeLock();
 
 // Check WebGPU status
 function checkWebGPUStatus() {
@@ -212,62 +199,8 @@ function toggleWebGPUMode() {
   checkWebGPUStatus();
 }
 
-async function startProcessingFlow(): Promise<void> {
-  if (hasStarted.value || !filesStore.isReady) return;
-  hasStarted.value = true;
-
-  const videoMeta = filesStore.videoMeta!;
-  const totalFrames = Math.ceil(videoMeta.duration * videoMeta.fps);
-
-  processingStore.setLastPersistedVideoFileName(videoMeta.fileName);
-  processingStore.startProcessing(totalFrames);
-  await wakeLock.request();
-
-  try {
-    if (isE2E) {
-      await simulateProcessing(totalFrames);
-      processingStore.setResult(new Blob([], { type: "video/mp4" }));
-      return;
-    }
-
-    const points = preparePointsWithPower(filesStore.gpxData!.points, settingsStore.runnerWeightKg);
-    const telemetryFrames = buildTelemetryTimeline(points);
-    const safeSyncOffset = Number.isFinite(syncStore.offsetSeconds)
-      ? syncStore.offsetSeconds
-      : 0;
-    const processorOptions = {
-      videoFile: filesStore.videoFile!,
-      videoMeta,
-      telemetryFrames,
-      syncOffsetSeconds: safeSyncOffset,
-      overlayConfig: settingsStore.overlayConfig,
-      onProgress: (progress: Parameters<typeof processingStore.updateProgress>[0]) =>
-        processingStore.updateProgress(progress),
-    };
-    const processor: VideoProcessingRunner = canUseVideoProcessingWorker()
-      ? new WorkerVideoProcessor(processorOptions)
-      : new VideoProcessor(processorOptions);
-    processorRef.value = processor;
-
-    const result = await processor.process();
-    await processingStore.finalizeResult(result);
-  } catch (err) {
-    processingStore.setError(normalizeProcessingError(err));
-  } finally {
-    await wakeLock.release();
-  }
-}
-
 function onVisibilityChange(): void {
   pageVisible.value = !document.hidden;
-
-  if (!processorRef.value || !processingStore.isProcessing) return;
-
-  if (document.hidden) {
-    processorRef.value.pause();
-  } else {
-    processorRef.value.resume();
-  }
 }
 
 const interruptedProcessing = ref<{
@@ -279,7 +212,6 @@ const interruptedProcessing = ref<{
 
 onMounted(async () => {
   document.addEventListener("visibilitychange", onVisibilityChange);
-  wakeLock.ensureVisibilityListener();
 
   checkWebGPUStatus();
 
@@ -288,7 +220,7 @@ onMounted(async () => {
     await processingStore.restorePersistedResult();
   }
 
-  if (processingStore.hasResult && !isE2E) {
+  if (processingStore.hasResult && !isE2E && !exportJob.hasCurrentJob()) {
     if (filesStore.isReady) {
       // Stale result from a previous session but user has new files — clear and re-process
       processingStore.reset();
@@ -298,7 +230,7 @@ onMounted(async () => {
     }
   }
 
-  if (!filesStore.isReady && !isE2E) {
+  if (!filesStore.isReady && !isE2E && !exportJob.hasCurrentJob()) {
     // Check if there was an interrupted processing session
     const interrupted = await processingStore.restorePersistedProcessingState();
     if (interrupted) {
@@ -315,47 +247,29 @@ onMounted(async () => {
     return;
   }
 
-  if (filesStore.isReady) {
-    void startProcessingFlow();
-  }
+  // The single export owner launches (or adopts) the one active job.
+  exportJob.ensureRunning();
 });
 
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", onVisibilityChange);
+  // Leaving the route mid-job cancels it instead of orphaning a processor.
+  exportJob.handleRouteExit();
 });
 
+// Files may become ready after mount (direct entry / seeded stores);
+// the owner adopts or starts the single job idempotently.
 watch(
   () => filesStore.isReady,
   (ready) => {
     if (ready) {
-      void startProcessingFlow();
+      exportJob.ensureRunning();
     }
   }
 );
 
-async function simulateProcessing(totalFrames: number): Promise<void> {
-  const steps = 20;
-  const delayMs = 100;
-
-  for (let step = 1; step <= steps; step += 1) {
-    if (!processingStore.isProcessing) break;
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    const framesProcessed = Math.min(
-      Math.round((step / steps) * totalFrames),
-      totalFrames
-    );
-    processingStore.updateProgress({
-      phase: "processing",
-      percent: Math.min(99, Math.round((step / steps) * 100)),
-      framesProcessed,
-      totalFrames,
-    });
-  }
-}
-
 function cancelProcessing(): void {
-  processorRef.value?.cancel();
-  processingStore.cancelProcessing();
+  exportJob.cancelCurrent();
   goBack();
 }
 

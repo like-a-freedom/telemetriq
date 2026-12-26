@@ -22,6 +22,13 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push }),
 }));
 
+vi.mock("../router", () => ({
+  default: {
+    push: vi.fn(() => Promise.resolve(undefined)),
+    currentRoute: { value: { name: "processing" } },
+  },
+}));
+
 vi.mock("../composables/useSeo", () => ({ useSeo: () => {} }));
 vi.mock("../composables/useWakeLock", () => ({
   useWakeLock: () => mockWakeLock,
@@ -30,7 +37,7 @@ vi.mock("../modules/videoProcessor", () => ({
   VideoProcessor: class MockVideoProcessor {
     cancel(): void {}
     async process(): Promise<Blob> {
-      return new Blob([], { type: "video/mp4" });
+      return new Blob(["processed-video"], { type: "video/mp4" });
     }
   },
 }));
@@ -231,7 +238,7 @@ describe("ProcessingView", () => {
       expect(mockWakeLock.request).toHaveBeenCalled();
     });
 
-    it("should register visibility listener on mount", () => {
+    it("should register visibility listener on mount", async () => {
       setupFilesReady();
 
       mount(ProcessingView, {
@@ -242,6 +249,7 @@ describe("ProcessingView", () => {
         },
       });
 
+      await flushPromises();
       expect(mockWakeLock.ensureVisibilityListener).toHaveBeenCalled();
     });
 

@@ -1,4 +1,11 @@
-import { ref, onUnmounted } from 'vue';
+import { ref, onUnmounted, getCurrentInstance } from 'vue';
+
+/** Lifecycle hooks only exist inside a component setup; stores opt out. */
+function onComponentUnmounted(callback: () => void): void {
+    if (getCurrentInstance()) {
+        onUnmounted(callback);
+    }
+}
 
 export function useWakeLock() {
     const isSupported = 'wakeLock' in navigator;
@@ -56,12 +63,12 @@ export function useWakeLock() {
         visibilityListenerRegistered = true;
         document.addEventListener('visibilitychange', handleVisibilityChange);
 
-        onUnmounted(() => {
+        onComponentUnmounted(() => {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
         });
     }
 
-    onUnmounted(() => {
+    onComponentUnmounted(() => {
         void release();
     });
 

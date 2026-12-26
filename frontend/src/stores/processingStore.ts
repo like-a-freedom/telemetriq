@@ -71,7 +71,7 @@ export const useProcessingStore = defineStore('processing', () => {
         startedAtMs.value = Date.now();
         etaCalculator.value = createEtaCalculator(startedAtMs.value);
         resultBlob.value = null;
-        deletePersistedResult();
+        void deletePersistedResult();
         revokeResultUrl();
 
         progress.value = {
@@ -117,7 +117,14 @@ export const useProcessingStore = defineStore('processing', () => {
         isProcessing.value = false;
     }
 
-    async function finalizeResult(blob: Blob): Promise<void> {
+    async function finalizeResult(
+        blob: Blob,
+        shouldPublish?: () => boolean,
+    ): Promise<void> {
+        // Fence: a job cancelled while finalizing must never publish.
+        if (shouldPublish && !shouldPublish()) {
+            return;
+        }
         setResult(blob);
 
         // On memory-constrained Apple mobile WebKit devices, avoid copying large
@@ -145,7 +152,7 @@ export const useProcessingStore = defineStore('processing', () => {
 
     function reset(): void {
         revokeResultUrl();
-        deletePersistedResult();
+        void deletePersistedResult();
         resetProcessingState();
     }
 
@@ -200,12 +207,14 @@ export const useProcessingStore = defineStore('processing', () => {
         progress.value = createInitialProgress();
     }
 
-    function deletePersistedResult(): void {
+    async function deletePersistedResult(): Promise<void> {
         if (!resultStorage) return;
 
-        void resultStorage.deleteFile(PERSISTED_RESULT_KEY).catch((error) => {
+        try {
+            await resultStorage.deleteFile(PERSISTED_RESULT_KEY);
+        } catch (error) {
             console.warn('[processingStore] Failed to delete persisted result', error);
-        });
+        }
     }
 
     function startPersistTimer(): void {
@@ -298,6 +307,7 @@ export const useProcessingStore = defineStore('processing', () => {
         setError,
         cancelProcessing,
         reset,
+        clearPersistedResult: deletePersistedResult,
         restorePersistedResult,
         restorePersistedProcessingState,
         deletePersistedProcessingState,

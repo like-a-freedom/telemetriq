@@ -79,7 +79,7 @@ export interface JobPort {
         requestId: string,
         flagsKey: string,
     ): { jobId: string } | ToolFailure | null;
-    start(snapshot: ExportSnapshot, input: NormalizedStartInput): JobReceipt;
+    start(snapshot: ExportSnapshot, input: NormalizedStartInput): JobReceipt | ToolFailure;
     inspect(jobId?: string): JobInspection | ToolFailure;
     cancel(jobId: string): JobInspection | ToolFailure;
     invalidate(): void;
@@ -116,6 +116,41 @@ const ONE_FRAME_EPSILON = 1e-9;
 
 export function flagsKey(input: NormalizedStartInput): string {
     return JSON.stringify([input.allowPartial, input.allowSyncWarning, input.allowMissing]);
+}
+
+/**
+ * Capture the immutable export snapshot from current stores (R7). Shared by
+ * agent preflight and the UI start button so both freeze identical inputs.
+ * The offset argument overrides the stored sync offset when provided (the
+ * agent preflight always passes the current value explicitly).
+ */
+export function captureExportSnapshot(
+    files: FilesStore,
+    settings: SettingsStore,
+    syncOffsetSeconds: number,
+): ExportSnapshot | null {
+    if (!files.videoFile || !files.videoMeta || !files.gpxData) return null;
+
+    const preparedPoints = preparePointsWithPower(
+        files.gpxData.points,
+        settings.runnerWeightKg,
+    );
+    const snapshot: ExportSnapshot = {
+        overlayConfig: { ...settings.overlayConfig },
+        syncOffsetSeconds: Number.isFinite(syncOffsetSeconds) ? syncOffsetSeconds : 0,
+        videoFile: files.videoFile,
+        gpxPoints: [...preparedPoints],
+        runnerWeightKg: settings.runnerWeightKg,
+        videoMeta: {
+            ...files.videoMeta,
+            ...(files.videoMeta.startTime ? { startTime: files.videoMeta.startTime } : {}),
+            ...(files.videoMeta.gps ? { gps: { ...files.videoMeta.gps } } : {}),
+        },
+    };
+    Object.freeze(snapshot.overlayConfig);
+    Object.freeze(snapshot.gpxPoints);
+    Object.freeze(snapshot.videoMeta);
+    return Object.freeze(snapshot);
 }
 
 export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
@@ -340,27 +375,9 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
             return makeFailure('MISSING_METRICS', snapshot.missing);
         }
 
-        if (!files.videoFile || !files.videoMeta || !files.gpxData) {
-            return makeFailure('NOT_READY');
-        }
-
-        const preparedPoints = preparePointsWithPower(points, settings.runnerWeightKg);
-        const exportSnapshot: ExportSnapshot = {
-            overlayConfig: { ...settings.overlayConfig },
-            syncOffsetSeconds: sync.offsetSeconds,
-            videoFile: files.videoFile,
-            gpxPoints: [...preparedPoints],
-            runnerWeightKg: settings.runnerWeightKg,
-            videoMeta: {
-                ...files.videoMeta,
-                ...(files.videoMeta.startTime ? { startTime: files.videoMeta.startTime } : {}),
-                ...(files.videoMeta.gps ? { gps: { ...files.videoMeta.gps } } : {}),
-            },
-        };
-        Object.freeze(exportSnapshot.overlayConfig);
-        Object.freeze(exportSnapshot.gpxPoints);
-        Object.freeze(exportSnapshot.videoMeta);
-        return Object.freeze(exportSnapshot);
+        const exportSnapshot = captureExportSnapshot(files, settings, sync.offsetSeconds);
+        if (!exportSnapshot) return makeFailure('NOT_READY');
+        return exportSnapshot;
     }
 
     async function startExport(call: Extract<ValidatedCall, { name: 'start_export' }>) {
