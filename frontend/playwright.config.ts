@@ -4,6 +4,7 @@ const isCI = Boolean((globalThis as { process?: { env?: { CI?: string } } }).pro
 
 export default defineConfig({
     testDir: './e2e',
+    testIgnore: '**/webmcp-real.spec.ts',
     fullyParallel: true,
     forbidOnly: isCI,
     retries: isCI ? 2 : 0,

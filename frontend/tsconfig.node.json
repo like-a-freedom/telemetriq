@@ -29,6 +29,7 @@
   "include": [
     "vite.config.ts",
     "playwright.config.ts",
+    "playwright.webmcp.config.ts",
     "e2e/**/*.ts"
   ]
 }
