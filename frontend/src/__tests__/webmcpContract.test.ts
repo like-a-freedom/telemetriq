@@ -426,7 +426,7 @@ describe('project session export preflight', () => {
         const jobId = started.ok ? started.jobId : '';
 
         const replayed = await session.dispatch('start_export', input);
-        expect(replayed).toMatchObject({ ok: true, jobId });
+        expect(replayed).toMatchObject({ ok: true, jobId, phase: 'starting' });
         expect(jobs.startCalls).toBe(1);
 
         const conflict = await session.dispatch('start_export', {

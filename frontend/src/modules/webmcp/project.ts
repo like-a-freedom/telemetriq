@@ -402,10 +402,10 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         // Replay precedes revision and busy checks (R9 order).
         const replay = jobs.lookupReplay(normalized.requestId, flagsKey(normalized));
         if (replay) {
-            if ('ok' in replay && replay.ok === false) return replay;
-            const inspected = jobs.inspect((replay as { jobId: string }).jobId);
-            if (!inspected.ok) return inspected;
-            return { ok: true, jobId: inspected.jobId, phase: inspected.phase };
+            if ('ok' in replay) return replay;
+            // The start receipt always reports the acceptance phase; hosts
+            // poll inspect_project for the job's current phase.
+            return { ok: true, jobId: replay.jobId, phase: 'starting' };
         }
 
         if (jobs.hasActiveJob()) return makeFailure('BUSY');
