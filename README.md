@@ -59,6 +59,7 @@ Import a GPX file + video via the UI → choose an overlay template → Export.
 - Video export via browser `@ffmpeg/ffmpeg` (WebAssembly)
 - Template-driven, customizable overlay layouts
 - Responsive telemetry metrics with sparse-gap handling and isolated spike filtering
+- Browser agent tools (WebMCP) for agent-driven export behind an opt-in build flag
 - Unit + E2E tests (Vitest + Playwright)
 
 ## Value proposition & use cases
@@ -147,30 +148,30 @@ To run the same production checks locally after `bun run build` with the Pages e
 
 ### Browser agent tools (WebMCP)
 
-Telemetriq implements the [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) behind a build-time release flag. The flag is off in ordinary builds. When enabled, a compatible user agent visiting the page can discover seven page tools to inspect the project, supply video and GPX files through the normal file inputs, configure the preview overlay and sync, start or cancel the browser-side export, and obtain a link to the finished MP4. All media processing stays in the browser; there is no server and no separate MCP service.
+Telemetriq can expose seven page tools to a WebMCP-compatible browser agent. The feature sits behind the build-time `VITE_WEBMCP=true` flag and is off in ordinary builds. When enabled, an agent visiting the page can load a video and GPX track through the standard file inputs, choose an overlay template and metrics, set sync, render the MP4 in the browser, cancel the job, and prepare a job-bound download link. Media processing stays in the browser. There is no server, API key, extension or separate MCP service.
 
 Enable it for a build:
 
-- GitHub Pages: set the repository variable `VITE_WEBMCP=true` (**Settings → Secrets and variables → Actions → Variables**). Leave it unset or `false` in ordinary builds.
-- Docker / Compose: pass `VITE_WEBMCP=true` as a build argument (for example `VITE_WEBMCP=true docker compose -f docker-compose.yaml up --build -d`). A runtime Caddy environment change cannot enable it because the flag is compiled into the bundle.
-- Local build: `VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build`.
+- GitHub Pages: set the repository variable `VITE_WEBMCP=true` in **Settings → Secrets and variables → Actions → Variables**.
+- Docker / Compose: pass `VITE_WEBMCP=true` as a build argument, for example `VITE_WEBMCP=true docker compose -f docker-compose.yaml up --build -d`. A runtime Caddy environment change cannot enable it because the flag is compiled into the bundle.
+- Local: `cd frontend && VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build && bun run preview`.
 
-Verified in this change:
+Try it in a compatible host with the two files attached:
 
-- Playwright Chromium 161.0.8219.4 with `--enable-blink-features=WebMCP`, on both the root build and the `/telemetriq/` hash build: seven tools are discovered; real upload, preview configuration (Horizon, heart rate + distance, offset 0), render, duplicate-safe start replay, cancellation, download and MP4 inspection (AVC 640×360, 3 s, AAC) pass. A frame at 1 s matches an identical UI-only export in the same browser and differs from the original in the overlay region.
-  Run after an enabled build: `PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts`.
-- agent-browser 0.45.1 with its managed Chrome 156.0.8078.47 against the enabled local static build: `webmcp list` discovers seven tools; upload, `inspect_project`, `open_preview`, `configure_preview`, `start_export`, `prepare_download` and `download` complete in one session and save a verified AVC 640×360, 3 s, AAC MP4 whose byte count matches the `prepare_download` receipt.
-- Disabled build (`VITE_WEBMCP=false`): no page tools are registered.
-- Not yet verified: an HTTPS release candidate, and natural-language tasks in ChatGPT desktop Site tools or Opera Page tools.
+> Open Telemetriq. Use `run.mp4` and `run.gpx`, choose Horizon with heart rate and distance, set the sync offset to 0, export the MP4, and give me the download link.
 
-The full local gate record and remaining host procedure are in [the release evidence](docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md).
+If the host cannot attach files, upload the video and GPX in the UI first, then ask the agent to configure the current preview and export.
 
-What users and operators should expect when enabled:
+The agent uses `inspect_project` for project and job state, `list_overlay_templates`, `open_preview`, `configure_preview`, `start_export`, `prepare_download` and `cancel_export`. Poll `inspect_project` with the job ID until the phase is ready. Repeating `start_export` with the same `requestId` and flags returns the same job. Use a new `requestId` for a new export.
 
-- A supported host opens Telemetriq, uses its own permissions to populate the inputs labelled **Video file** and **GPX track**, and returns the saved video or reports that it is ready to save. Host prompts and denials always apply; a host without file-selection or download authority can only assist the manual flow.
-- Tool results are bounded project state: file status, template IDs, enabled/present/missing metric IDs, sync status, job progress and a job-bound download selector. Raw GPS coordinates, filenames, file bytes, absolute activity times, athlete weight and raw error text are not returned. No new network requests or telemetry are introduced.
-- Agent actions are visible in the same UI and consume the same CPU and battery. The manual **Cancel** control remains usable, and external cancellation returns the user to the preview with their edits intact.
-- Compatibility depends on the host browser and agent: the live document must expose WebMCP and the host must grant file import and downloads. A normal browser without a compatible agent keeps the unchanged manual workflow.
+What to expect:
+
+- Agent actions are visible in the same UI and consume the same CPU and battery. The manual **Cancel** control stays available, and cancellation returns the user to the preview with their edits intact.
+- Tool results contain bounded project state: file status, template and metric IDs, sync status, job progress and a download selector. They do not include raw GPS coordinates, filenames, file bytes, absolute activity times, athlete weight or raw error text.
+- Compatibility depends on the host browser and agent. The host must expose WebMCP and grant file import and downloads. A normal browser keeps the manual workflow.
+- Verified with Playwright Chromium 161 on the root and `/telemetriq/` hash builds, and with agent-browser 0.45.1 against an enabled local build. Run the Playwright group with `PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts`. An HTTPS release candidate and natural-language tasks in ChatGPT desktop Site tools or Opera Page tools are not verified yet.
+
+Design, tool schemas and the full verification record: [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) and [release evidence](docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md).
 
 ### Adding overlay templates
 
