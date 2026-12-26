@@ -17,6 +17,7 @@ const { mockWakeLock, processorControl } = vi.hoisted(() => {
     },
     processorControl: {
       pending: null as Promise<Blob> | null,
+      resolve: null as null | ((blob: Blob) => void),
       cancel: null as null | (() => void),
     },
   };
@@ -73,6 +74,7 @@ describe("ProcessingView", () => {
     mockWakeLock.ensureVisibilityListener.mockReset();
     mockWakeLock.isActive.value = false;
     processorControl.pending = null;
+    processorControl.resolve = null;
     processorControl.cancel = null;
     setActivePinia(createPinia());
   });
@@ -310,6 +312,7 @@ describe("ProcessingView", () => {
       const snapshot = exportJob.snapshotFromCurrentStores();
       if (!snapshot) throw new Error("expected a snapshot");
       processorControl.pending = new Promise<Blob>((_resolve, reject) => {
+        processorControl.resolve = _resolve;
         processorControl.cancel = () => reject(new Error("cancelled"));
       });
       const receipt = exportJob.start(snapshot, {
@@ -365,6 +368,51 @@ describe("ProcessingView", () => {
       await flushPromises();
 
       expect(push.mock.calls.filter(([path]) => path === "/preview")).toHaveLength(1);
+    });
+
+    it("waits for the job to become ready before auto-redirecting to the result", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const processingStore = useProcessingStore();
+      const exportJob = useExportJob();
+      try {
+        setupReadyFiles();
+        startPendingJob();
+        let releaseFinalize!: () => void;
+        const finalizeGate = new Promise<void>((resolve) => {
+          releaseFinalize = resolve;
+        });
+        vi.spyOn(processingStore, "finalizeResult").mockImplementation(
+          async (blob, shouldPublish) => {
+            if (shouldPublish && !shouldPublish()) return;
+            processingStore.setResult(blob);
+            await finalizeGate;
+          },
+        );
+
+        const wrapper = mount(ProcessingView, {
+          global: { stubs: { ProgressBar: true } },
+        });
+        await flushPromises();
+
+        processorControl.resolve!(new Blob(["processed-video"], { type: "video/mp4" }));
+        await flushPromises();
+        expect(processingStore.isComplete).toBe(true);
+        expect(exportJob.currentPhase).toBe("finalizing");
+
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(push).not.toHaveBeenCalledWith("/result");
+
+        releaseFinalize();
+        await flushPromises();
+        expect(exportJob.currentPhase).toBe("ready");
+
+        await vi.advanceTimersByTimeAsync(1500);
+        await flushPromises();
+        expect(push).toHaveBeenCalledWith("/result");
+        wrapper.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

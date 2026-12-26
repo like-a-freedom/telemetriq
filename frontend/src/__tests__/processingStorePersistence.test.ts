@@ -4,11 +4,22 @@ import { createPinia, setActivePinia } from 'pinia';
 const persistedFiles = new Map<string, Blob>();
 const indexedDbStub = {} as IDBFactory;
 const failingWriteKeys = new Set<string>();
+const writeControl = vi.hoisted(() => ({
+    blockKey: null as string | null,
+    onBlocked: null as null | (() => void),
+    release: null as null | (() => void),
+}));
 
 class MockBrowserFileSystem {
     async writeFile(key: string, data: Blob): Promise<void> {
         if (failingWriteKeys.has(key)) {
             throw new Error(`Failed to persist ${key}`);
+        }
+        if (writeControl.blockKey === key) {
+            await new Promise<void>((resolve) => {
+                writeControl.release = resolve;
+                writeControl.onBlocked?.();
+            });
         }
 
         persistedFiles.set(key, data);
@@ -38,6 +49,9 @@ describe('processingStore persisted result recovery', () => {
         vi.stubGlobal('indexedDB', indexedDbStub);
         persistedFiles.clear();
         failingWriteKeys.clear();
+        writeControl.blockKey = null;
+        writeControl.onBlocked = null;
+        writeControl.release = null;
         sessionStorage.clear();
         setActivePinia(createPinia());
     });
@@ -81,6 +95,46 @@ describe('processingStore persisted result recovery', () => {
         await vi.waitFor(() => {
             expect(persistedFiles.size).toBe(0);
         });
+    });
+
+    it('discards a result persisted after cancellation during finalization', async () => {
+        const { useProcessingStore } = await import('../stores/processingStore');
+        const store = useProcessingStore();
+        store.startProcessing(100);
+
+        writeControl.blockKey = 'processing-result';
+        let blockedResolve!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+            blockedResolve = resolve;
+        });
+        writeControl.onBlocked = () => blockedResolve();
+
+        let live = true;
+        const finalizing = store.finalizeResult(
+            new Blob(['processed-video'], { type: 'video/mp4' }),
+            () => live,
+        );
+        await blocked;
+
+        live = false;
+        store.cancelProcessing();
+        writeControl.release?.();
+        await finalizing;
+
+        expect(store.hasResult).toBe(false);
+        expect(persistedFiles.has('processing-result')).toBe(false);
+    });
+
+    it('warns when the ready result cannot be persisted for reload', async () => {
+        const { useProcessingStore } = await import('../stores/processingStore');
+        const store = useProcessingStore();
+        store.startProcessing(10);
+        failingWriteKeys.add('processing-result');
+
+        await store.finalizeResult(new Blob(['processed-video'], { type: 'video/mp4' }));
+
+        expect(store.hasResult).toBe(true);
+        expect(store.processingWarning).toMatch(/could not be saved/i);
     });
 
     it('keeps interrupted-processing recovery state when final result persistence fails', async () => {

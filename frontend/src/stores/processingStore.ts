@@ -10,6 +10,8 @@ const PERSISTED_RESULT_KEY = 'processing-result';
 const PERSISTED_PROCESSING_STATE_KEY = 'processing-state';
 const PROCESSING_STATE_PERSIST_INTERVAL_MS = 5000;
 const APPLE_MOBILE_MAX_PERSIST_RESULT_BYTES = 64 * 1024 * 1024;
+const RESULT_PERSISTENCE_WARNING =
+    'The video is ready, but it could not be saved for reload. Download it before closing this tab.';
 
 interface PersistedProcessingState {
     phase: ProcessingProgress['phase'];
@@ -135,8 +137,16 @@ export const useProcessingStore = defineStore('processing', () => {
         }
 
         const persisted = await persistResult(blob);
+        // The job may have been cancelled or superseded while the write was
+        // in flight. Never leave cancelled work persisted for reload.
+        if (shouldPublish && !shouldPublish()) {
+            if (persisted) await deletePersistedResult();
+            return;
+        }
         if (persisted) {
             await deletePersistedProcessingState();
+        } else {
+            processingWarning.value = RESULT_PERSISTENCE_WARNING;
         }
     }
 

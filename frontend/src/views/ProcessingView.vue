@@ -307,11 +307,12 @@ function handleInterruptedStartOver(): void {
   router.push("/");
 }
 
-// Auto-redirect when complete
+// Auto-redirect only after the export owner has published the owned result.
+// Redirecting while the job is still finalizing would cancel it on unmount.
 watch(
-  () => processingStore.isComplete,
-  (complete) => {
-    if (complete && !isE2E) {
+  () => [processingStore.isComplete, exportJob.currentPhase] as const,
+  ([complete, phase]) => {
+    if (complete && !isE2E && phase === "ready") {
       setTimeout(() => {
         goToResult();
       }, 1500);
