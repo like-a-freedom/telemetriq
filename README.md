@@ -163,6 +163,8 @@ Verified in this change:
 - Disabled build (`VITE_WEBMCP=false`): no page tools are registered.
 - Not yet verified: an HTTPS release candidate, and natural-language tasks in ChatGPT desktop Site tools or Opera Page tools.
 
+The full local gate record and remaining host procedure are in [the release evidence](docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md).
+
 What users and operators should expect when enabled:
 
 - A supported host opens Telemetriq, uses its own permissions to populate the inputs labelled **Video file** and **GPX track**, and returns the saved video or reports that it is ready to save. Host prompts and denials always apply; a host without file-selection or download authority can only assist the manual flow.
