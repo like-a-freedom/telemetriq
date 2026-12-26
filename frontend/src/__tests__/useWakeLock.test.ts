@@ -105,6 +105,22 @@ describe('useWakeLock', () => {
             expect(lock.isActive.value).toBe(false);
         });
 
+        it('releases late grants without replacing the next export’s lock', async () => {
+            setWakeLockSupported();
+            const { useWakeLock } = await import('../composables/useWakeLock');
+            const lock = useWakeLock();
+            let grant!: (sentinel: WakeLockSentinel) => void;
+            vi.mocked(navigator.wakeLock.request).mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+            const pending = lock.request();
+            await lock.release();
+            await lock.request();
+            const release = vi.fn().mockResolvedValue(undefined);
+            grant({ release, addEventListener: vi.fn() } as unknown as WakeLockSentinel);
+            await pending;
+            expect(release).toHaveBeenCalledOnce();
+            expect(lock.isActive.value).toBe(true);
+        });
+
         it('should acquire wake lock and set isActive', async () => {
             setWakeLockSupported();
             const { useWakeLock } = await import('../composables/useWakeLock');

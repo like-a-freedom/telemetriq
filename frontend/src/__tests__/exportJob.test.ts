@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
-import type { ExportSnapshot } from '../modules/webmcp/project';
+import type { ExportSnapshot } from '../modules/exportJob';
 
 interface Deferred<T> {
     promise: Promise<T>;
@@ -36,6 +36,7 @@ const h = vi.hoisted(() => {
         wakeDeferred: null as Deferred<void> | null,
         wakeRequestCalls: 0,
         wakeReleaseCalls: 0,
+        navigationBlocked: false,
         routerPushCalls: [] as string[],
     };
     return state;
@@ -84,9 +85,9 @@ vi.mock('../router', () => ({
     default: {
         push: (path: string) => {
             h.routerPushCalls.push(path);
-            return Promise.resolve(undefined);
+            return Promise.resolve(h.navigationBlocked ? new Error('aborted') : undefined);
         },
-        currentRoute: { value: { name: 'processing' } },
+        currentRoute: { get value() { return { name: h.navigationBlocked ? 'preview' : 'processing' }; } },
     },
 }));
 
@@ -153,6 +154,7 @@ describe('useExportJob single owner', () => {
     beforeEach(() => {
         setActivePinia(createPinia());
         h.instances.length = 0;
+        h.navigationBlocked = false;
         h.routerPushCalls.length = 0;
         h.cancelRejects = true;
         h.wakeDeferred = null;
@@ -239,6 +241,35 @@ describe('useExportJob single owner', () => {
         const jobId = receipt.ok ? receipt.jobId : '';
         expect(jobs.inspect(jobId)).toMatchObject({ ok: true, phase: 'failed', code: 'PROCESSING_FAILED' });
         expect(useProcessingStore().hasResult).toBe(false);
+    });
+
+    it('does not strand the job when the browser never grants a screen lock', async () => {
+        vi.useFakeTimers();
+        try {
+            seedStores();
+            h.wakeDeferred = deferred<void>();
+            const jobs = useExportJob();
+            jobs.startFromCurrentStores();
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(h.instances).toHaveLength(1);
+            jobs.cancelCurrent();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(jobs.currentPhase).toBe('cancelled');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('freezes sampled coordinates and dates before async startup', () => {
+        const files = seedStores();
+        files.videoMeta!.startTime = new Date(5000);
+        const snapshot = snapshotVia(useExportJob());
+        const first = files.gpxData!.points[0]!;
+        first.lat = 99;
+        first.time.setTime(3000);
+        files.videoMeta!.startTime.setTime(7000);
+        expect(snapshot.gpxPoints[0]).toMatchObject({ lat: 0, time: new Date(0) });
+        expect(snapshot.videoMeta.startTime).toEqual(new Date(5000));
     });
 
     it('cancels during wake-lock acquisition without launching a processor', async () => {
@@ -333,6 +364,104 @@ describe('useExportJob single owner', () => {
         files.gpxFile = new File(['<gpx/>'], 'other.gpx');
         expect(jobs.currentJobId()).toBeNull();
         expect(jobs.inspect(jobId)).toMatchObject({ ok: false, code: 'JOB_EXPIRED' });
+    });
+
+    it('expires the media but keeps request keys for the lifetime of the tab', async () => {
+        const files = seedStores();
+        const jobs = useExportJob();
+        const input = { requestId: 'original', allowPartial: false, allowSyncWarning: false, allowMissing: false };
+        jobs.start(snapshotVia(jobs), input);
+        await flush();
+        files.gpxFile = new File(['replacement'], 'new.gpx');
+        await flush();
+
+        expect(jobs.lookupReplay(input.requestId, '[false,false,false]')).toMatchObject({ code: 'JOB_EXPIRED' });
+        expect(jobs.start(snapshotVia(jobs), input)).toMatchObject({ code: 'JOB_EXPIRED' });
+        expect(jobs.start(snapshotVia(jobs), { ...input, allowMissing: true })).toMatchObject({ code: 'REQUEST_CONFLICT' });
+        expect(jobs.currentJobId()).toBeNull();
+    });
+
+    it('stops processing immediately on input replacement and ignores late callbacks', async () => {
+        const files = seedStores();
+        const jobs = useExportJob();
+        jobs.startFromCurrentStores();
+        await flush();
+        const processing = useProcessingStore();
+        expect(processing.isProcessing).toBe(true);
+        files.removeVideo();
+        expect(processing.isProcessing).toBe(false);
+        await flush();
+        expect(processing.processingError).toBeNull();
+        expect(processing.hasResult).toBe(false);
+    });
+
+    it('expires a prepared link when the underlying result is reset', async () => {
+        seedStores();
+        const jobs = useExportJob();
+        jobs.startFromCurrentStores();
+        await flush();
+        h.instances[0]!.deferred!.resolve(new Blob(['mp4']));
+        await flush();
+        const id = jobs.currentJobId()!;
+        expect(jobs.prepareDownloadUrl(id)).toHaveProperty('url');
+        useProcessingStore().reset();
+        expect(jobs.agentDownloadUrl).toBeNull();
+        expect(jobs.prepareDownloadUrl(id)).toMatchObject({ code: 'JOB_EXPIRED' });
+    });
+
+    it('returns to the same preview on agent failure and retains the failed receipt', async () => {
+        seedStores();
+        const jobs = useExportJob();
+        jobs.start(snapshotVia(jobs), { requestId: 'fail', allowPartial: false, allowMissing: false, allowSyncWarning: false });
+        await flush();
+        h.instances[0]!.deferred!.reject(new Error('decode failed'));
+        await flush();
+        expect(h.routerPushCalls.at(-1)).toBe('/preview');
+        expect(useSyncStore().offsetSeconds).toBe(3);
+        expect(jobs.inspect()).toMatchObject({ phase: 'failed', code: 'PROCESSING_FAILED' });
+    });
+
+    it('never launches an invisible processor after a navigation guard aborts', async () => {
+        seedStores();
+        h.navigationBlocked = true;
+        const jobs = useExportJob();
+        jobs.startFromCurrentStores();
+        await flush();
+        expect(h.instances).toHaveLength(0);
+        expect(jobs.inspect()).toMatchObject({ phase: 'failed' });
+    });
+
+    it('waits for stale finalization cleanup before starting another processor', async () => {
+        const files = seedStores();
+        const jobs = useExportJob();
+        const write = deferred<void>();
+        vi.spyOn(useProcessingStore(), 'finalizeResult').mockReturnValueOnce(write.promise);
+        jobs.startFromCurrentStores();
+        await flush();
+        h.instances[0]!.deferred!.resolve(new Blob(['first']));
+        await flush();
+        expect(jobs.currentPhase).toBe('finalizing');
+        files.gpxFile = new File(['new'], 'new.gpx');
+        jobs.startFromCurrentStores();
+        await flush();
+        expect(h.instances).toHaveLength(1);
+        write.resolve();
+        await flush();
+        expect(h.instances).toHaveLength(2);
+    });
+
+    it('does not bypass storage cleanup on a processing view mount', async () => {
+        seedStores();
+        const jobs = useExportJob();
+        const cleanup = deferred<void>();
+        vi.spyOn(useProcessingStore(), 'clearPersistedResult').mockReturnValueOnce(cleanup.promise);
+        jobs.startFromCurrentStores();
+        jobs.ensureRunning();
+        await flush();
+        expect(h.instances).toHaveLength(0);
+        cleanup.resolve();
+        await flush();
+        expect(h.instances).toHaveLength(1);
     });
 
     it('captures an immutable snapshot unaffected by later store edits', async () => {

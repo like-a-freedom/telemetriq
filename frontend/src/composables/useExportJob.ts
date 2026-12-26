@@ -1,5 +1,5 @@
 import { defineStore, type Pinia } from 'pinia';
-import { ref, watch } from 'vue';
+import { ref, shallowRef, watch } from 'vue';
 import router from '../router';
 import { buildTelemetryTimeline } from '../modules/telemetryCore';
 import { VideoProcessor } from '../modules/videoProcessor';
@@ -9,19 +9,19 @@ import {
     canUseVideoProcessingWorker,
     type VideoProcessingRunner,
 } from '../modules/videoProcessing/workerRunner';
-import { makeFailure } from '../modules/webmcp/contract';
-import type { ToolFailure } from '../modules/webmcp/contract';
+import { makeFailure } from '../modules/projectErrors';
+import type { ToolFailure } from '../modules/projectErrors';
 import {
     captureExportSnapshot,
     flagsKey,
-} from '../modules/webmcp/project';
+} from '../modules/exportJob';
 import type {
     ExportSnapshot,
     JobInspection,
     JobPhase,
     JobReceipt,
     NormalizedStartInput,
-} from '../modules/webmcp/project';
+} from '../modules/exportJob';
 import { useFilesStore } from '../stores/filesStore';
 import { useProcessingStore } from '../stores/processingStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -32,7 +32,6 @@ import { useWakeLock } from './useWakeLock';
 interface JobRecord {
     jobId: string;
     requestId: string;
-    flags: string;
     snapshot: ExportSnapshot;
     source: 'agent' | 'ui';
     phase: JobPhase;
@@ -42,7 +41,6 @@ interface JobRecord {
     processor: VideoProcessingRunner | null;
     launched: boolean;
     cancelled: boolean;
-    superseded: boolean;
     /** Captured at acceptance: navigating to /processing strips `?e2e`. */
     simulated: boolean;
 }
@@ -74,7 +72,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
     const processingStore = useProcessingStore();
     const wakeLock = useWakeLock();
 
-    const currentId = ref<string | null>(null);
+    const current = shallowRef<JobRecord | null>(null);
     const currentPhase = ref<JobPhase | null>(null);
     const agentDownloadUrl = ref<string | null>(null);
     const agentDownloadJobId = ref<string | null>(null);
@@ -89,22 +87,27 @@ export const useExportJobStore = defineStore('exportJob', () => {
         agentUrlOwned = false;
     }
 
-    const records = new Map<string, JobRecord>();
+    // Retain only request metadata for expired jobs, never their media.
+    const expired = new Set<string>();
     const ledger = new Map<string, { flags: string; jobId: string }>();
+    let storageIdle = Promise.resolve();
 
-    const currentRecord = (): JobRecord | null =>
-        currentId.value ? (records.get(currentId.value) ?? null) : null;
+    function serializeStorage(operation: () => Promise<void>): Promise<void> {
+        const pending = storageIdle.then(operation);
+        storageIdle = pending.catch(() => {});
+        return pending;
+    }
 
     const isActivePhase = (phase: JobPhase): boolean => ACTIVE_PHASES.includes(phase);
 
     function syncPhase(record: JobRecord): void {
-        if (currentRecord() === record) {
+        if (current.value === record) {
             currentPhase.value = record.phase;
         }
     }
 
     function isLive(record: JobRecord): boolean {
-        return currentRecord() === record && !record.cancelled && !record.superseded;
+        return current.value === record && !record.cancelled;
     }
 
     function inspection(record: JobRecord): JobInspection {
@@ -131,9 +134,10 @@ export const useExportJobStore = defineStore('exportJob', () => {
     }
 
     function lookupRecordFailure(jobId: string): ToolFailure | JobRecord {
-        const record = records.get(jobId);
-        if (!record) return makeFailure('JOB_NOT_FOUND');
-        if (record.superseded) return makeFailure('JOB_EXPIRED');
+        const record = current.value;
+        if (record?.jobId !== jobId) {
+            return makeFailure(expired.has(jobId) ? 'JOB_EXPIRED' : 'JOB_NOT_FOUND');
+        }
         return record;
     }
 
@@ -142,7 +146,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
             const found = lookupRecordFailure(jobId);
             return 'ok' in found && found.ok === false ? found : inspection(found as JobRecord);
         }
-        const record = currentRecord();
+        const record = current.value;
         if (!record) return makeFailure('JOB_NOT_FOUND');
         return inspection(record);
     }
@@ -154,8 +158,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
         const entry = ledger.get(requestId);
         if (!entry) return null;
         if (entry.flags !== flags) return makeFailure('REQUEST_CONFLICT');
-        const record = records.get(entry.jobId);
-        if (!record || record.superseded) return makeFailure('JOB_EXPIRED');
+        if (current.value?.jobId !== entry.jobId) return makeFailure('JOB_EXPIRED');
         return { jobId: entry.jobId };
     }
 
@@ -242,7 +245,16 @@ export const useExportJobStore = defineStore('exportJob', () => {
         processingStore.startProcessing(totalFrames);
 
         try {
-            await wakeLock.request();
+            // A stalled browser permission request must not block encoding.
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    wakeLock.request(),
+                    new Promise<void>(resolve => { timeout = setTimeout(resolve, 1000); }),
+                ]);
+            } finally {
+                clearTimeout(timeout);
+            }
             if (!isLive(record)) {
                 settleCancelled(record);
                 return;
@@ -285,7 +297,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
 
             record.phase = 'finalizing';
             syncPhase(record);
-            await processingStore.finalizeResult(blob, () => isLive(record));
+            await serializeStorage(() => processingStore.finalizeResult(blob, () => isLive(record)));
             if (!isLive(record)) return;
 
             record.resultBlob = blob;
@@ -301,23 +313,21 @@ export const useExportJobStore = defineStore('exportJob', () => {
             settleCancelled(record);
             record.processor = null;
             removeVisibilityListener(record);
-            await wakeLock.release();
+            if (current.value === record) void wakeLock.release();
         }
     }
 
     async function runJob(record: JobRecord): Promise<void> {
         try {
-            // Serialize storage cleanup before this job writes anything.
-            await processingStore.clearPersistedResult();
-            await processingStore.deletePersistedProcessingState();
-            if (!isLive(record)) {
-                settleCancelled(record);
-                return;
-            }
+            await serializeStorage(async () => {
+                await processingStore.clearPersistedResult();
+                await processingStore.deletePersistedProcessingState();
+            });
+            if (!isLive(record)) return;
             await router.push('/processing');
-            if (!isLive(record)) {
-                settleCancelled(record);
-                return;
+            if (!isLive(record)) return;
+            if (router.currentRoute.value.name !== 'processing') {
+                throw new Error('Processing route unavailable');
             }
             await launch(record);
         } catch {
@@ -328,8 +338,10 @@ export const useExportJobStore = defineStore('exportJob', () => {
             }
         } finally {
             settleCancelled(record);
-            if (record.phase === 'cancelling') settleCancelled(record);
-            await wakeLock.release();
+            if (isLive(record) && record.source === 'agent' && record.phase === 'failed'
+                && router.currentRoute.value.name === 'processing') {
+                await router.push('/preview').catch(() => {});
+            }
         }
     }
 
@@ -339,30 +351,19 @@ export const useExportJobStore = defineStore('exportJob', () => {
         flags: string,
         source: 'agent' | 'ui',
     ): JobReceipt | ToolFailure {
-        const existing = ledger.get(requestId);
-        if (existing) {
-            if (existing.flags !== flags) return makeFailure('REQUEST_CONFLICT');
-            const existingRecord = records.get(existing.jobId);
-            if (!existingRecord || existingRecord.superseded) {
-                return makeFailure('JOB_EXPIRED');
-            }
-            return { ok: true, jobId: existing.jobId, phase: 'starting' };
+        const replay = lookupReplay(requestId, flags);
+        if (replay) {
+            if ('ok' in replay) return replay;
+            return { ok: true, jobId: replay.jobId, phase: 'starting' };
         }
-
-        const current = currentRecord();
-        if (current && isActivePhase(current.phase)) {
-            return makeFailure('BUSY');
-        }
+        if (hasActiveJob()) return makeFailure('BUSY');
 
         revokeAgentDownloadUrl();
-        for (const record of records.values()) {
-            record.superseded = true;
-        }
+        if (current.value) expired.add(current.value.jobId);
 
         const record: JobRecord = {
             jobId: newJobId(),
             requestId,
-            flags,
             snapshot,
             source,
             phase: 'starting',
@@ -372,12 +373,10 @@ export const useExportJobStore = defineStore('exportJob', () => {
             processor: null,
             launched: false,
             cancelled: false,
-            superseded: false,
             simulated: isSimulatedProcessing(),
         };
-        records.set(record.jobId, record);
         ledger.set(requestId, { flags, jobId: record.jobId });
-        currentId.value = record.jobId;
+        current.value = record;
         currentPhase.value = 'starting';
 
         void runJob(record);
@@ -411,26 +410,19 @@ export const useExportJobStore = defineStore('exportJob', () => {
         return accept(snapshot, uiInput.requestId, flagsKey(uiInput), 'ui');
     }
 
-    /** Mount-time entry: launch the reserved job, or start a legacy UI job. */
+    /** The accepting caller owns startup, including storage cleanup and routing. */
     function ensureRunning(): JobReceipt | ToolFailure | JobInspection {
-        const record = currentRecord();
-        if (record && !record.superseded) {
-            if (!record.launched && isActivePhase(record.phase)) {
-                void launch(record);
-            }
-            return inspection(record);
-        }
-        return startFromCurrentStores();
+        return current.value ? inspection(current.value) : startFromCurrentStores();
     }
 
     function hasActiveJob(): boolean {
-        const record = currentRecord();
-        return record !== null && !record.superseded && isActivePhase(record.phase);
+        const record = current.value;
+        return record !== null && isActivePhase(record.phase);
     }
 
     function hasCurrentJob(): boolean {
-        const record = currentRecord();
-        return record !== null && !record.superseded;
+        const record = current.value;
+        return record !== null;
     }
 
     function cancel(jobId: string): JobInspection | ToolFailure {
@@ -438,7 +430,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
         if ('ok' in found && found.ok === false) return found;
         const record = found as JobRecord;
 
-        if (TERMINAL_PHASES.includes(record.phase)) {
+        if (record.phase === 'cancelling' || TERMINAL_PHASES.includes(record.phase)) {
             return inspection(record);
         }
 
@@ -452,14 +444,14 @@ export const useExportJobStore = defineStore('exportJob', () => {
     }
 
     function cancelCurrent(): JobInspection | ToolFailure | null {
-        const record = currentRecord();
+        const record = current.value;
         if (!record) return null;
         return cancel(record.jobId);
     }
 
     /** ProcessingView unmount while busy cancels and stays on the destination. */
     function handleRouteExit(): void {
-        const record = currentRecord();
+        const record = current.value;
         if (record && isActivePhase(record.phase)) {
             cancel(record.jobId);
         }
@@ -499,22 +491,29 @@ export const useExportJobStore = defineStore('exportJob', () => {
 
     function invalidate(): void {
         revokeAgentDownloadUrl();
-        const record = currentRecord();
-        if (record && isActivePhase(record.phase)) {
-            record.cancelled = true;
-            record.processor?.cancel();
-            record.phase = 'cancelled';
-            record.processor = null;
+        const record = current.value;
+        if (!record) return;
+        expired.add(record.jobId);
+        current.value = null;
+        currentPhase.value = null;
+        if (isActivePhase(record.phase)) {
+            if (!record.cancelled) record.processor?.cancel();
             removeVisibilityListener(record);
             void wakeLock.release();
+            processingStore.cancelProcessing();
+        } else if (record.phase === 'ready' && processingStore.resultBlob === record.resultBlob) {
+            processingStore.reset();
         }
-        for (const item of records.values()) {
-            item.superseded = true;
-        }
-        ledger.clear();
-        currentId.value = null;
-        currentPhase.value = null;
     }
+
+    watch(
+        () => processingStore.resultBlob,
+        (blob) => {
+            const job = current.value;
+            if (job?.phase === 'ready' && job.resultBlob !== blob) invalidate();
+        },
+        { flush: 'sync' },
+    );
 
     // New inputs invalidate prior ownership immediately.
     watch(
@@ -529,7 +528,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
     );
 
     return {
-        currentJobId: () => currentId.value,
+        currentJobId: () => current.value?.jobId ?? null,
         currentPhase,
         wakeLockActive: wakeLock.isActive,
         agentDownloadUrl,

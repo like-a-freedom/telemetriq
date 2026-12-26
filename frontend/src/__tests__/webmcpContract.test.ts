@@ -10,7 +10,8 @@ import {
     makeFailure,
 } from '../modules/webmcp/contract';
 import { createProjectSession } from '../modules/webmcp/project';
-import type { ExportSnapshot, JobPort } from '../modules/webmcp/project';
+import type { ExportSnapshot } from '../modules/exportJob';
+import type { JobPort } from '../modules/webmcp/project';
 import { useFilesStore } from '../stores/filesStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSyncStore } from '../stores/syncStore';

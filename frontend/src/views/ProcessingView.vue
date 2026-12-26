@@ -311,11 +311,10 @@ function handleInterruptedStartOver(): void {
 // Redirecting while the job is still finalizing would cancel it on unmount.
 watch(
   () => [processingStore.isComplete, exportJob.currentPhase] as const,
-  ([complete, phase]) => {
+  ([complete, phase], _, onCleanup) => {
     if (complete && !isE2E && phase === "ready") {
-      setTimeout(() => {
-        goToResult();
-      }, 1500);
+      const timer = setTimeout(goToResult, 1500);
+      onCleanup(() => clearTimeout(timer));
     }
   }
 );

@@ -1,12 +1,8 @@
 import { watch } from 'vue';
 import type { Router } from 'vue-router';
-import type {
-    ExtendedOverlayConfig,
-    TrackPoint,
-    VideoMeta,
-} from '../../core/types';
+import { captureExportSnapshot, flagsKey } from '../exportJob';
+import type { ExportSnapshot, JobInspection, JobReceipt, NormalizedStartInput } from '../exportJob';
 import { getAllTemplateMetadata } from '../templates';
-import { preparePointsWithPower } from '../telemetry/powerEstimator';
 import { trackSpanSeconds } from '../previewSettings';
 import type { PreviewSnapshot } from '../previewSettings';
 import { makeFailure, parseCall } from './contract';
@@ -22,51 +18,6 @@ type SettingsStore = ReturnType<typeof useSettingsStore>;
 type SyncStore = ReturnType<typeof useSyncStore>;
 type ProcessingStore = ReturnType<typeof useProcessingStore>;
 type PreviewStore = ReturnType<typeof useProjectPreviewStore>;
-
-export type NormalizedStartInput = {
-    requestId: string;
-    allowPartial: boolean;
-    allowSyncWarning: boolean;
-    allowMissing: boolean;
-};
-
-/** Immutable snapshot captured at export acceptance (R7). */
-export interface ExportSnapshot {
-    overlayConfig: ExtendedOverlayConfig;
-    syncOffsetSeconds: number;
-    videoFile: File;
-    /** Power-prepared points (native array copied; never the store array). */
-    gpxPoints: TrackPoint[];
-    runnerWeightKg: number | null;
-    videoMeta: VideoMeta;
-}
-
-export type JobPhase =
-    | 'opening'
-    | 'starting'
-    | 'processing'
-    | 'paused'
-    | 'finalizing'
-    | 'cancelling'
-    | 'ready'
-    | 'failed'
-    | 'cancelled';
-
-export interface JobInspection {
-    ok: true;
-    phase: JobPhase | string;
-    jobId: string;
-    requestId: string;
-    percent: number;
-    processingPhase?: string;
-    warningCodes: string[];
-    bytes?: number;
-    mime?: string;
-    code?: string;
-    next?: string;
-}
-
-export type JobReceipt = { ok: true; jobId: string; phase: 'starting' };
 
 /**
  * Port to the single export owner (T4). The session never owns processing;
@@ -113,45 +64,6 @@ function newSessionId(): string {
 }
 
 const ONE_FRAME_EPSILON = 1e-9;
-
-export function flagsKey(input: NormalizedStartInput): string {
-    return JSON.stringify([input.allowPartial, input.allowSyncWarning, input.allowMissing]);
-}
-
-/**
- * Capture the immutable export snapshot from current stores (R7). Shared by
- * agent preflight and the UI start button so both freeze identical inputs.
- * The offset argument overrides the stored sync offset when provided (the
- * agent preflight always passes the current value explicitly).
- */
-export function captureExportSnapshot(
-    files: FilesStore,
-    settings: SettingsStore,
-    syncOffsetSeconds: number,
-): ExportSnapshot | null {
-    if (!files.videoFile || !files.videoMeta || !files.gpxData) return null;
-
-    const preparedPoints = preparePointsWithPower(
-        files.gpxData.points,
-        settings.runnerWeightKg,
-    );
-    const snapshot: ExportSnapshot = {
-        overlayConfig: { ...settings.overlayConfig },
-        syncOffsetSeconds: Number.isFinite(syncOffsetSeconds) ? syncOffsetSeconds : 0,
-        videoFile: files.videoFile,
-        gpxPoints: [...preparedPoints],
-        runnerWeightKg: settings.runnerWeightKg,
-        videoMeta: {
-            ...files.videoMeta,
-            ...(files.videoMeta.startTime ? { startTime: files.videoMeta.startTime } : {}),
-            ...(files.videoMeta.gps ? { gps: { ...files.videoMeta.gps } } : {}),
-        },
-    };
-    Object.freeze(snapshot.overlayConfig);
-    Object.freeze(snapshot.gpxPoints);
-    Object.freeze(snapshot.videoMeta);
-    return Object.freeze(snapshot);
-}
 
 export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
     const { router, files, settings, sync, processing, preview, jobs } = deps;

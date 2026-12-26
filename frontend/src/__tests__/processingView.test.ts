@@ -151,6 +151,21 @@ describe("ProcessingView", () => {
       });
     }
 
+    it("cancels the queued result redirect when the agent leaves first", async () => {
+      vi.useFakeTimers();
+      try {
+        setupFilesReady();
+        const wrapper = mount(ProcessingView, { global: { stubs: { ProgressBar: true } } });
+        await flushPromises();
+        expect(useExportJob().currentPhase).toBe("ready");
+        wrapper.unmount();
+        await vi.advanceTimersByTimeAsync(1600);
+        expect(push).not.toHaveBeenCalledWith("/result");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("should reset stale result and NOT redirect when files are ready", () => {
       const processingStore = useProcessingStore();
       processingStore.setResult(

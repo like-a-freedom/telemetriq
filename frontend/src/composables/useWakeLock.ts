@@ -14,37 +14,41 @@ export function useWakeLock() {
     let visibilityListenerRegistered = false;
     let wakeLockHeld = false;
 
-    async function request(): Promise<void> {
-        if (!isSupported) return;
-        if (sentinel) return;
+    let generation = 0;
 
+    async function request(): Promise<void> {
+        if (!isSupported || sentinel) return;
+        const token = ++generation;
         try {
-            sentinel = await navigator.wakeLock.request('screen');
+            const granted = await navigator.wakeLock.request('screen');
+            if (token !== generation) {
+                await granted.release();
+                return;
+            }
+            sentinel = granted;
             isActive.value = true;
             wakeLockHeld = true;
-
-            sentinel.addEventListener('release', () => {
-                isActive.value = false;
+            granted.addEventListener('release', () => {
+                if (sentinel !== granted) return;
                 sentinel = null;
+                isActive.value = false;
             });
         } catch {
-            // WakeLock request denied or unavailable
+            // The browser may deny a screen lock.
         }
     }
 
     async function release(): Promise<void> {
+        generation += 1;
         wakeLockHeld = false;
-
-        if (!sentinel) return;
-
-        try {
-            await sentinel.release();
-        } catch {
-            // Ignore release errors
-        }
-
+        const held = sentinel;
         sentinel = null;
         isActive.value = false;
+        try {
+            await held?.release();
+        } catch {
+            // Already released by the browser.
+        }
     }
 
     function handleVisibilityChange(): void {
