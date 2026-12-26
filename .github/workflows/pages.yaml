@@ -63,6 +63,7 @@ jobs:
         run: bun run build
         env:
           VITE_BASE_PATH: ${{ github.event_name == 'pull_request' && format('/{0}/', github.event.repository.name) || steps.pages.outputs.base_path || '/' }}
+          VITE_WEBMCP: ${{ vars.VITE_WEBMCP || 'false' }}
 
       - name: Cache Playwright browsers
         uses: actions/cache@v6

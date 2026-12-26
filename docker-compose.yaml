@@ -6,6 +6,7 @@ services:
       target: production
       args:
         SITE_URL: ${SITE_URL:-https://telemetriq.like-a-freedom.ru}
+        VITE_WEBMCP: ${VITE_WEBMCP:-false}
     ports:
       - "80:80"
     environment:

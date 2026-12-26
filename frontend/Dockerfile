@@ -18,6 +18,7 @@ CMD ["bun", "run", "dev", "--host"]
 # Build stage
 FROM base AS build
 ARG SITE_URL
+ARG VITE_WEBMCP=false
 ENV SITE_URL=${SITE_URL}
 # Build the client bundle; runtime SITE_URL is provided to the server (Caddy) at container start
 RUN bun run build
