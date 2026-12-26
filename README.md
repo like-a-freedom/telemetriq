@@ -145,6 +145,10 @@ To run the same production checks locally after `bun run build` with the Pages e
 - Media: `@ffmpeg/ffmpeg` (WebAssembly) for video export
 - Code layout: `frontend/src` for UI, `modules/` for telemetry processing
 
+### Proposed browser agent support
+
+The [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) and [implementation plan](docs/superpowers/plans/2026-12-26-webmcp.md) describe how compatible agents could use the open site to import files, configure overlays and deliver an MP4. This feature has not shipped.
+
 ### Adding overlay templates
 
 Overlay templates are now wired through a single central registry, so onboarding a new template is intentionally boring:
