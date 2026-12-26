@@ -1,6 +1,6 @@
 # WebMCP release gates and local evidence
 
-Date: 26 December 2026. Branch `master`, implementation commits `03670bd` through `1126fd2`. Ordinary builds keep `VITE_WEBMCP` off; no production deployment was performed. This record contains no personal media.
+Date: 26 December 2026. Branch `master`, implementation commits `03670bd` through `2d67851`. Ordinary builds keep `VITE_WEBMCP` off; no production deployment was performed. This record contains no personal media.
 
 ## Decision status
 
@@ -10,7 +10,7 @@ The implementation is complete and the release flag stays off in ordinary builds
 
 | Check | Environment | Result |
 |---|---|---|
-| Unit suite | Bun, Vitest | 1122 passed, 7 skipped |
+| Unit suite | Bun, Vitest | 1129 passed, 7 skipped |
 | Lint and typecheck/build | Bun, `eslint --max-warnings=0`, `vue-tsc -b`, Vite | Pass |
 | Default Playwright suite | 4 projects, dev server, flag off | 254 passed, 8 skipped |
 | WebMCP project, root build | Playwright Chromium 161.0.8219.4, `--enable-blink-features=WebMCP` | 2 passed, run repeatedly |
@@ -23,6 +23,17 @@ The implementation is complete and the release flag stays off in ordinary builds
 | Normal build restored | `bun run build` with flag unset | Pass; no `registerTool` module in `dist` |
 
 The WebMCP project also verifies that the downloaded bytes equal the page-owned Blob, that a frame at 1 s matches an identical UI-only export in the same browser, and that the overlay region differs from the original fixture. It checks AVC 640x360, 3.000 s within one frame, and AAC via Mediabunny `FilePathSource`.
+
+## Post-review fixes
+
+A strict review of the implementation against the spec and plan found and fixed six issues, each with a regression test:
+
+- `d811431`: a job cancelled while its result was being persisted could still leave that result in storage for reload; `finalizeResult` now rechecks the publication fence after the write and deletes stale output. Persistence failure now exposes a safe warning while keeping the in-memory result, and the view waits for job ready before auto-redirecting so a slow finalization cannot be cancelled on unmount.
+- `bb66382`: the agent download anchor did not react when a mounted result view observed a job becoming ready; the computed anchor now tracks the reactive job phase.
+- `dacbe04`: preview initialization could publish readiness for a replaced input pair; it is fenced by pair identity. Malformed metrics input now returns `INVALID_INPUT` instead of throwing.
+- `2d67851`: preview initialization now rotates the project revision as required by R6.
+
+After these fixes the full unit suite, lint, build, default Playwright suite, both WebMCP deployment shapes and the Pages real-processing regression were rerun with the results above.
 
 ## Not verified yet
 
