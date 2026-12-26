@@ -1,6 +1,6 @@
 # Direct WebMCP for Telemetriq · end-to-end video export
 
-**Proposed v1 · 26 December 2026 · no implementation shipped.** [Delivery and verification plan](../plans/2026-12-26-webmcp.md) · [Product constraints](../../../PRODUCT.md) · source baseline `b247967`.
+**Implemented v1 behind the `VITE_WEBMCP` release flag · 26 December 2026 · production rollout pending host verification.** [Delivery and verification plan](../plans/2026-12-26-webmcp.md) · [Product constraints](../../../PRODUCT.md) · source baseline `b247967`.
 
 **Decision.** Ship page tools on the existing HTTPS site. A compatible user agent opens Telemetriq, supplies authorized video and GPX files, configures sync and overlay, starts real processing, monitors it, saves the MP4 and returns the verified artifact. The user can authorize the task once when their host allows it. Telemetriq adds no installation, second confirmation dialog, API key, browser extension, local MCP server or cloud service. The browser remains the only media processor. Full delivery is a v1 requirement. Preview alone does not qualify.
 

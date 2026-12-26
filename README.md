@@ -145,9 +145,30 @@ To run the same production checks locally after `bun run build` with the Pages e
 - Media: `@ffmpeg/ffmpeg` (WebAssembly) for video export
 - Code layout: `frontend/src` for UI, `modules/` for telemetry processing
 
-### Proposed browser agent support
+### Browser agent tools (WebMCP)
 
-The [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) and [implementation plan](docs/superpowers/plans/2026-12-26-webmcp.md) describe how compatible agents could use the open site to import files, configure overlays and deliver an MP4. This feature has not shipped.
+Telemetriq implements the [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) behind a build-time release flag. The flag is off in ordinary builds. When enabled, a compatible user agent visiting the page can discover seven page tools to inspect the project, supply video and GPX files through the normal file inputs, configure the preview overlay and sync, start or cancel the browser-side export, and obtain a link to the finished MP4. All media processing stays in the browser; there is no server and no separate MCP service.
+
+Enable it for a build:
+
+- GitHub Pages: set the repository variable `VITE_WEBMCP=true` (**Settings → Secrets and variables → Actions → Variables**). Leave it unset or `false` in ordinary builds.
+- Docker / Compose: pass `VITE_WEBMCP=true` as a build argument (for example `VITE_WEBMCP=true docker compose -f docker-compose.yaml up --build -d`). A runtime Caddy environment change cannot enable it because the flag is compiled into the bundle.
+- Local build: `VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build`.
+
+Verified in this change:
+
+- Playwright Chromium 161.0.8219.4 with `--enable-blink-features=WebMCP`, on both the root build and the `/telemetriq/` hash build: seven tools are discovered; real upload, preview configuration (Horizon, heart rate + distance, offset 0), render, duplicate-safe start replay, cancellation, download and MP4 inspection (AVC 640×360, 3 s, AAC) pass. A frame at 1 s matches an identical UI-only export in the same browser and differs from the original in the overlay region.
+  Run after an enabled build: `PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts`.
+- agent-browser 0.45.1 with its managed Chrome 156.0.8078.47 against the enabled local static build: `webmcp list` discovers seven tools; upload, `inspect_project`, `open_preview`, `configure_preview`, `start_export`, `prepare_download` and `download` complete in one session and save a verified AVC 640×360, 3 s, AAC MP4 whose byte count matches the `prepare_download` receipt.
+- Disabled build (`VITE_WEBMCP=false`): no page tools are registered.
+- Not yet verified: an HTTPS release candidate, and natural-language tasks in ChatGPT desktop Site tools or Opera Page tools.
+
+What users and operators should expect when enabled:
+
+- A supported host opens Telemetriq, uses its own permissions to populate the inputs labelled **Video file** and **GPX track**, and returns the saved video or reports that it is ready to save. Host prompts and denials always apply; a host without file-selection or download authority can only assist the manual flow.
+- Tool results are bounded project state: file status, template IDs, enabled/present/missing metric IDs, sync status, job progress and a job-bound download selector. Raw GPS coordinates, filenames, file bytes, absolute activity times, athlete weight and raw error text are not returned. No new network requests or telemetry are introduced.
+- Agent actions are visible in the same UI and consume the same CPU and battery. The manual **Cancel** control remains usable, and external cancellation returns the user to the preview with their edits intact.
+- Compatibility depends on the host browser and agent: the live document must expose WebMCP and the host must grant file import and downloads. A normal browser without a compatible agent keeps the unchanged manual workflow.
 
 ### Adding overlay templates
 
@@ -238,6 +259,8 @@ This avoids false auto-sync on looped routes, stale location tags, and mismatche
 Create `.env` / `.env.local` in `frontend/` to override defaults if needed.
 
 - `SITE_URL` — public base URL for the site (used in `robots.txt`, `sitemap.xml`, canonical/OG tags and LLM discovery files). Defaults to `https://telemetriq.app`.
+
+- `VITE_WEBMCP`: build-time release flag for browser agent tools. Defaults to off; only the literal value `true` registers tools. Ordinary CI builds keep it off. Set it for GitHub Pages through the repository variable `VITE_WEBMCP`, for Docker through the Compose build argument, or for a local build with `VITE_WEBMCP=true bun run build`. Changing it requires a rebuild; a runtime server environment variable is not enough.
 
   Only `SITE_URL` needs to be set. The server injects the runtime `SITE_URL` (used for canonical/OG/robots/sitemap) so you can change it without rebuilding the image. The client can also read `SITE_URL` at runtime via `window.__SITE_URL__` (exposed by `/site-config.js`); `VITE_SITE_URL` is no longer required.
 

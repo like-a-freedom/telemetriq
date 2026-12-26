@@ -10,6 +10,25 @@ Vue 3 + TypeScript + Vite frontend for Telemetriq.
 - `bun run test`
 - `bun run lint`
 
+## Browser agent tools (WebMCP)
+
+Direct page tools run behind the build-time `VITE_WEBMCP=true` flag and stay off in ordinary builds. The implementation lives in `src/modules/webmcp/`:
+
+- `contract.ts`: closed tool schemas, strict parsing and stable failure codes.
+- `project.ts`: one project session with revision tracking, inspection, preview edits, export preflight and delivery receipts.
+- `register.ts`: document binding via `document.modelContext.registerTool`, abort-group failure handling and BFCache rebinding.
+
+Shared operations stay outside the adapter: `src/composables/useProjectPreview.ts` serves both preview UI and agent edits, and `src/composables/useExportJob.ts` owns the single export job per tab.
+
+Verify an enabled build:
+
+```bash
+VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build
+PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts
+```
+
+The dedicated project launches Chromium with `--enable-blink-features=WebMCP` and is excluded from default Playwright discovery. See the root `README.md` for verified hosts, limitations and the release flag procedure.
+
 ## Templates system
 
 Overlay templates live in `src/modules/templates/`.
