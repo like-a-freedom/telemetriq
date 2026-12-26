@@ -10,24 +10,49 @@ Vue 3 + TypeScript + Vite frontend for Telemetriq.
 - `bun run test`
 - `bun run lint`
 
-## Browser agent tools (WebMCP)
+<a id="browser-agent-tools-webmcp"></a>
 
-Direct page tools run behind the build-time `VITE_WEBMCP=true` flag and stay off in ordinary builds. The implementation lives in `src/modules/webmcp/`:
+## WebMCP
 
-- `contract.ts`: closed tool schemas, strict parsing and stable failure codes.
-- `project.ts`: one project session with revision tracking, inspection, preview edits, export preflight and delivery receipts.
-- `register.ts`: document binding via `document.modelContext.registerTool`, abort-group failure handling and BFCache rebinding.
+Start with the [example request](../README.md#webmcp-for-browser-agents). The browser exposes the page tools in a secure top-level tab. File selection and download are separate browser actions. A host needs all three capabilities to finish the task on its own.
 
-Shared operations stay outside the adapter: `src/composables/useProjectPreview.ts` serves both preview UI and agent edits, and `src/composables/useExportJob.ts` owns the single export job per tab.
+### Enable WebMCP in a build
 
-Verify an enabled build:
+- **GitHub Pages** — under **Settings → Secrets and variables → Actions → Variables**, set the repository variable `VITE_WEBMCP` to `true`. Run **Deploy GitHub Pages** again and open a fresh tab.
+- **Docker** — from the repository root, run `VITE_WEBMCP=true docker compose -f docker-compose.yaml up --build -d`.
+- **Local** — from `frontend/`, run `VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build && bun run preview`.
+
+Vite reads the flag during the build. To disable the tools, unset it or set it to `false`, rebuild, redeploy and reload existing tabs. The manual workflow works with either setting.
+
+### Run an export
+
+1. Call `inspect_project({})`. Use the host’s file action on the returned `inputs.video` and `inputs.gpx` selectors. Wait until both slots are `valid`.
+2. Call `open_preview` with the latest `revision`. Poll `inspect_project` until the phase is `preview`. Use `list_overlay_templates` to check supported and required metrics.
+3. Call `configure_preview` with that revision and the desired changes. The example below assumes both files start at the same instant.
+
+   ```json
+   {"revision":"<current>","overlay":{"templateId":"horizon","metrics":["hr","distance"]},"sync":{"mode":"offset","offsetSeconds":0}}
+   ```
+
+4. Pass the returned revision and a fresh `requestId` to `start_export`. Inspect by `jobId` until `ready`, `failed` or `cancelled`. Bring a paused tab to the foreground. Use `cancel_export` with that ID to stop the job.
+5. Call `prepare_download` with the ready job ID. Use the host’s download action on the returned selector. Compare the saved byte count with `bytes` and check video duration, dimensions and expected audio before returning the file. Retry an interrupted download with the same job ID.
+
+On `STALE_REVISION`, inspect again before editing. A retry of an accepted export uses the **same request ID and flags**. Replacing inputs, resetting the result or starting another export expires the previous job. Reloading drops ownership even when the browser restores an MP4 for manual download.
+
+Use `allowPartial`, `allowSyncWarning` or `allowMissing` only if the task permits the corresponding gap. A failed sync or zero overlap always blocks export. See the [tool contract and errors](../docs/superpowers/specs/2026-12-26-webmcp-design.md#3-normative-contract).
+
+### Implementation and tests
+
+The adapter in `src/modules/webmcp/` registers the tools, validates calls and returns a limited view of project state. The UI and agent share `useProjectPreview` and `useExportJob`. The latter keeps one current export per tab. The [snapshot and job types](src/modules/exportJob.ts) and [error codes](src/modules/projectErrors.ts) are independent of browser registration. Tool responses omit source filenames, coordinates, absolute times, weight, media bytes, Blob URLs and raw exceptions.
+
+Run the dedicated Chromium tests from `frontend/`. They enable WebMCP in Chromium and exercise real file inputs, encoding, download, comparison with a manual export, reset and cancellation.
 
 ```bash
 VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build
 PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts
 ```
 
-The dedicated project launches Chromium with `--enable-blink-features=WebMCP` and is excluded from default Playwright discovery. See the root `README.md` for verified hosts, limitations and the release flag procedure.
+The [verification record](../docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md) also covers the Pages build and host limitations.
 
 ## Templates system
 

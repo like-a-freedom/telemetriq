@@ -5,7 +5,24 @@
 [![Tests](https://img.shields.io/badge/tests-vitest%20%E2%9C%85-blue)](#)
 [![E2E](https://img.shields.io/badge/e2e-playwright-orange)](#)
 
-Telemetriq is a web application for visualizing sports telemetry (GPX and other formats) on top of video — with customizable overlay templates and export capabilities.
+Telemetriq overlays data from a GPX track on your video and exports an MP4 in your browser.
+
+<a id="browser-agent-tools-webmcp"></a>
+
+## WebMCP for browser agents
+
+**[Open Telemetriq on GitHub Pages](https://like-a-freedom.github.io/telemetriq/)** in an agent that supports WebMCP. The agent discovers seven tools in the open tab. You don’t need an API key or a separate MCP server. Pasting the site URL into an HTTP or stdio MCP client won’t connect it.
+
+1. Give the agent access to your video and GPX track. Allow it to save the result.
+2. If the recordings start together, try this prompt.
+
+   > Use `run.mp4` and `run.gpx` in Telemetriq. Align their starts. Show heart rate and distance with the Horizon template. Export the MP4, check the saved video and return the file.
+
+3. Keep the tab open and visible until the download finishes. You can follow progress or cancel in the app.
+
+If the start times differ, ask for automatic sync and have the agent report any warning. If it can’t attach files, select both yourself in the same tab. If it can’t save files, use **Download** on the result screen. Telemetriq processes media locally. Your agent’s own file and privacy settings still apply.
+
+**Verified on GitHub Pages.** agent-browser 0.45.1 completed the full export and downloaded the MP4. ChatGPT desktop and Opera remain unverified. [Setup and tool sequence](frontend/README.md#webmcp) · [Verification record](docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md) · [Specification](docs/superpowers/specs/2026-12-26-webmcp-design.md)
 
 ## Demo / Screenshots
 
@@ -22,18 +39,19 @@ Click any image to open the full-size original.
 ---
 
 ## Table of contents
-1. [Quick start](#quick-start)
-2. [Demo / Screenshots](#demo--screenshots)
-3. [Features](#features)
-4. [Run & Build](#run--build)
-5. [Tests](#tests)
-6. [Docker / dev‑compose](#docker--dev-compose)
-7. [GitHub Pages](#github-pages)
-8. [Architecture & stack](#architecture--stack)
-9. [Environment variables](#environment-variables)
-10. [Contributing](#contributing)
-11. [FAQ](#faq)
+1. [WebMCP for browser agents](#webmcp-for-browser-agents)
+2. [Quick start](#quick-start)
+3. [Demo / Screenshots](#demo--screenshots)
+4. [Features](#features)
+5. [Run & Build](#run--build)
+6. [Tests](#tests)
+7. [Docker / dev‑compose](#docker--dev-compose)
+8. [GitHub Pages](#github-pages)
+9. [Architecture & stack](#architecture--stack)
+10. [Environment variables](#environment-variables)
+11. [Contributing](#contributing)
 12. [License](#license)
+13. [Support & contact](#support--contact)
 
 ---
 
@@ -45,7 +63,7 @@ Requirements:
 Clone and run locally:
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/like-a-freedom/telemetriq.git
 cd telemetriq/frontend
 bun install
 bun run dev      # dev server (Vite) — http://localhost:5173
@@ -53,7 +71,7 @@ bun run dev      # dev server (Vite) — http://localhost:5173
 
 Import a GPX file + video via the UI → choose an overlay template → Export.
 
-## Features ✨
+## Features
 - WebGPU overlay rendering (with Canvas 2D fallback)
 - GPX telemetry support
 - Video export via browser `@ffmpeg/ffmpeg` (WebAssembly)
@@ -79,7 +97,7 @@ Example use cases:
 
 ---
 
-## Run & Build 🔧
+## Run & Build
 All JS/TS commands use `bun` (see `frontend/package.json`).
 
 - Dev: `bun run dev`
@@ -94,7 +112,7 @@ All JS/TS commands use `bun` (see `frontend/package.json`).
 
 ---
 
-## Tests 🧪
+## Tests
 - Unit: `bun run test` (Vitest)
 - Watch: `bun run test:watch`
 - Coverage: `bun run test:coverage`
@@ -113,7 +131,7 @@ E2E requires Playwright browsers installed — run `npx playwright install` if n
 
 ---
 
-## Docker / dev‑compose 🐳
+## Docker / dev-compose
 The dev compose brings up the frontend with volume mounting (port 5173):
 
 ```bash
@@ -139,39 +157,12 @@ To run the same production checks locally after `bun run build` with the Pages e
 
 ---
 
-## Architecture & stack 🔭
+## Architecture & stack
 - UI: Vue 3 + Pinia
 - Bundler: Vite (commands executed with Bun)
 - Tests: Vitest (unit), Playwright (e2e)
 - Media: `@ffmpeg/ffmpeg` (WebAssembly) for video export
 - Code layout: `frontend/src` for UI, `modules/` for telemetry processing
-
-### Browser agent tools (WebMCP)
-
-Telemetriq can expose seven page tools to a WebMCP-compatible browser agent. The feature sits behind the build-time `VITE_WEBMCP=true` flag and is off in ordinary builds. When enabled, an agent visiting the page can load a video and GPX track through the standard file inputs, choose an overlay template and metrics, set sync, render the MP4 in the browser, cancel the job, and prepare a job-bound download link. Media processing stays in the browser. There is no server, API key, extension or separate MCP service.
-
-Enable it for a build:
-
-- GitHub Pages: set the repository variable `VITE_WEBMCP=true` in **Settings → Secrets and variables → Actions → Variables**.
-- Docker / Compose: pass `VITE_WEBMCP=true` as a build argument, for example `VITE_WEBMCP=true docker compose -f docker-compose.yaml up --build -d`. A runtime Caddy environment change cannot enable it because the flag is compiled into the bundle.
-- Local: `cd frontend && VITE_WEBMCP=true VITE_BASE_PATH=/ bun run build && bun run preview`.
-
-Try it in a compatible host with the two files attached:
-
-> Open Telemetriq. Use `run.mp4` and `run.gpx`, choose Horizon with heart rate and distance, set the sync offset to 0, export the MP4, and give me the download link.
-
-If the host cannot attach files, upload the video and GPX in the UI first, then ask the agent to configure the current preview and export.
-
-The agent uses `inspect_project` for project and job state, `list_overlay_templates`, `open_preview`, `configure_preview`, `start_export`, `prepare_download` and `cancel_export`. Poll `inspect_project` with the job ID until the phase is ready. Repeating `start_export` with the same `requestId` and flags returns the same job. Use a new `requestId` for a new export.
-
-What to expect:
-
-- Agent actions are visible in the same UI and consume the same CPU and battery. The manual **Cancel** control stays available, and cancellation returns the user to the preview with their edits intact.
-- Tool results contain bounded project state: file status, template and metric IDs, sync status, job progress and a download selector. They do not include raw GPS coordinates, filenames, file bytes, absolute activity times, athlete weight or raw error text.
-- Compatibility depends on the host browser and agent. The host must expose WebMCP and grant file import and downloads. A normal browser keeps the manual workflow.
-- Verified with Playwright Chromium 161 on the root and `/telemetriq/` hash builds, and with agent-browser 0.45.1 against an enabled local build. Run the Playwright group with `PAGES_BASE_PATH=/ bun run test:e2e --config=playwright.webmcp.config.ts`. An HTTPS release candidate and natural-language tasks in ChatGPT desktop Site tools or Opera Page tools are not verified yet.
-
-Design, tool schemas and the full verification record: [WebMCP design](docs/superpowers/specs/2026-12-26-webmcp-design.md) and [release evidence](docs/superpowers/evidence/2026-12-26-webmcp-release-gates.md).
 
 ### Adding overlay templates
 
@@ -263,7 +254,7 @@ Create `.env` / `.env.local` in `frontend/` to override defaults if needed.
 
 - `SITE_URL` — public base URL for the site (used in `robots.txt`, `sitemap.xml`, canonical/OG tags and LLM discovery files). Defaults to `https://telemetriq.app`.
 
-- `VITE_WEBMCP`: build-time release flag for browser agent tools. Defaults to off; only the literal value `true` registers tools. Ordinary CI builds keep it off. Set it for GitHub Pages through the repository variable `VITE_WEBMCP`, for Docker through the Compose build argument, or for a local build with `VITE_WEBMCP=true bun run build`. Changing it requires a rebuild; a runtime server environment variable is not enough.
+- `VITE_WEBMCP` enables [browser agent tools](#webmcp-for-browser-agents) only when set to `true` at build time. It defaults to off. [Build and deployment instructions](frontend/README.md#enable-webmcp-in-a-build) cover GitHub Pages, Docker and local builds.
 
   Only `SITE_URL` needs to be set. The server injects the runtime `SITE_URL` (used for canonical/OG/robots/sitemap) so you can change it without rebuilding the image. The client can also read `SITE_URL` at runtime via `window.__SITE_URL__` (exposed by `/site-config.js`); `VITE_SITE_URL` is no longer required.
 
@@ -289,7 +280,7 @@ robots/sitemap are generated at runtime by the server from `SITE_URL` (Caddy in 
 
 ---
 
-## Contributing 🤝
+## Contributing
 1. Open an issue describing the bug or feature.
 2. Fork the repo and create a branch `feature/your-feature`.
 3. Run `bun run lint:fix` and add tests for your changes.
