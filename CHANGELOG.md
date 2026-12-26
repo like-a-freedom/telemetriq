@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-26
+
+### Added
+
+- Direct WebMCP page tools behind the build-time `VITE_WEBMCP=true` release flag (off in ordinary builds): seven closed-schema tools for project inspection, template listing, preview editing, export start/cancel and job-bound download delivery. Compatible user agents can import files through the standard inputs, configure overlay and sync, render the MP4 in the browser and return a verified artifact.
+- Shared preview operations and validated overlay/sync rules used by both the preview UI and agent tools, with atomic edits, revision tracking and bounded state projections.
+- One cancellable export job owner per tab for UI and agent starts, with replay-safe request IDs, job-identity fencing, wake-lock handling and delivery receipts.
+- Job-bound browser download anchor on the result page, reusing the inline result URL or creating a managed URL on demand.
+- Race-safe video and GPX upload slots with per-slot status/error state, generation guards, agent input selectors and accessible names.
+- Dedicated WebMCP Playwright project with a real render and verified MP4 delivery test, plus a dedicated CI job, build-flag wiring for Docker, Compose and GitHub Pages, and local release-gate evidence.
+- Horizon backdrop and smooth gradient overlay refinements, including smootherstep easing and anchored backdrop bounds.
+
+### Changed
+
+- Preview Continue, preview edits and export starts now share the project preview lifecycle and single export coordinator; cancellation restores the preview with existing edits, and auto-redirect waits for the owned job to be ready.
+- Telemetry pace and speed report stopped pace accurately and react faster to sustained changes.
+- Upload privacy copy now explains local processing and the provider-dependent access of a connected AI agent.
+- CI workflows and Docker base images updated to current Bun, Node and Playwright runtimes.
+
+### Fixed
+
+- Upload races no longer resurrect stale media after an invalid replacement, removal or slow earlier parse.
+- Cancellation during finalization cannot leave a persisted result for reload, and persistence failure warns while keeping the in-memory result.
+- Preview initialization is fenced by input-pair identity, malformed metric payloads return `INVALID_INPUT`, and the project revision rotates when preview initialization settles.
+- Result page reveals the agent download anchor when a mounted view observes the job becoming ready.
+- WebMCP partial registration aborts the whole tool group, BFCache restoration rebinds once, and simulated dev mode never exposes tools.
+
 ## [1.5.0] - 2026-12-19
 
 ### Added
@@ -70,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The production build includes all required site assets and resolves the web
   manifest from the configured base path.
 
+[1.6.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.2.0...v1.3.0
