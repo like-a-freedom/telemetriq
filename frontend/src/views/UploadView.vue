@@ -4,7 +4,12 @@
       <h1 class="upload-view__title">🏃 Telemetriq</h1>
       <p class="upload-view__description">
         Overlay telemetry from GPX onto your sports video. All processing
-        happens in your browser — your data never leaves your device.
+        happens in your browser — your video, GPS coordinates and track
+        contents stay on this device and are never sent to our servers. If
+        you connect an AI agent in your browser, the agent can see file and
+        export status and control this page; what it can access beyond that
+        depends on the permissions your browser and the agent's provider
+        grant it.
       </p>
     </header>
 
@@ -19,6 +24,8 @@
         :file-size="filesStore.videoMeta?.fileSize"
         :error-message="videoError"
         :is-loading="filesStore.isLoadingVideo"
+        agent-input="video"
+        agent-label="Video file"
         @file-selected="onVideoSelected"
         @file-removed="onVideoRemoved"
         data-testid="video-upload"
@@ -34,6 +41,8 @@
         :file-size="filesStore.gpxFile?.size"
         :error-message="gpxError"
         :is-loading="filesStore.isLoadingGpx"
+        agent-input="gpx"
+        agent-label="GPX track"
         @file-selected="onGpxSelected"
         @file-removed="onGpxRemoved"
         data-testid="gpx-upload"
@@ -215,23 +224,15 @@ const { formatDuration, formatFileSize } = useFormatters();
 const browserCapabilities = ref({ supported: true, missing: [] as string[] });
 
 const videoError = computed(() => {
-  if (
-    filesStore.error &&
-    filesStore.isLoadingVideo === false &&
-    !filesStore.hasVideo
-  ) {
-    return filesStore.error;
+  if (filesStore.isLoadingVideo === false && !filesStore.hasVideo) {
+    return filesStore.videoError;
   }
   return null;
 });
 
 const gpxError = computed(() => {
-  if (
-    filesStore.error &&
-    filesStore.isLoadingGpx === false &&
-    !filesStore.hasGpx
-  ) {
-    return filesStore.error;
+  if (filesStore.isLoadingGpx === false && !filesStore.hasGpx) {
+    return filesStore.gpxError;
   }
   return null;
 });

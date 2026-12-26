@@ -18,6 +18,8 @@
       type="file"
       :accept="accept"
       class="upload-zone__input"
+      :data-agent-input="agentInput"
+      :aria-label="agentLabel"
       @change="handleFileSelected"
       data-testid="file-input"
     />
@@ -66,6 +68,10 @@ const props = defineProps<{
   hasFile?: boolean;
   errorMessage?: string | null;
   isLoading?: boolean;
+  /** Agent-facing slot name (`video`/`gpx`); binds `data-agent-input` when set. */
+  agentInput?: "video" | "gpx";
+  /** Accessible name an agent host uses to pick this input. */
+  agentLabel?: string;
 }>();
 
 const emit = defineEmits<{

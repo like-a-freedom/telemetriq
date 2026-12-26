@@ -10,8 +10,14 @@ test.describe('Upload Page', () => {
     });
 
     test('should display the main title and description', async ({ page }) => {
-        await expect(page.getByText('Telemetriq')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Telemetriq' })).toBeVisible();
         await expect(page.getByText('Overlay telemetry')).toBeVisible();
+        await expect(page.getByText('connect an AI agent')).toBeVisible();
+    });
+
+    test('should expose agent input selectors with accessible names', async ({ page }) => {
+        await expect(page.locator('[data-agent-input="video"]')).toHaveAttribute('aria-label', 'Video file');
+        await expect(page.locator('[data-agent-input="gpx"]')).toHaveAttribute('aria-label', 'GPX track');
     });
 
     test('should display two upload zones', async ({ page }) => {

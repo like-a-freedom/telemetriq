@@ -9,6 +9,8 @@ import {
 } from '../modules/fileValidation';
 import { formatErrorMessage } from './storeUtils';
 
+export type FileSlotStatus = 'empty' | 'loading' | 'valid' | 'invalid';
+
 interface LoadFileConfig<F extends File, T> {
     file: F;
     validate: (file: F) => FileValidation;
@@ -18,6 +20,8 @@ interface LoadFileConfig<F extends File, T> {
     setLoading: (value: boolean) => void;
     setError: (error: string | null) => void;
     setValidation: (validation: FileValidation | null) => void;
+    /** False once a newer selection, removal, or reset superseded this load. */
+    isCurrent: () => boolean;
 }
 
 async function loadFile<F extends File, T>({
@@ -29,26 +33,33 @@ async function loadFile<F extends File, T>({
     setLoading,
     setError,
     setValidation,
+    isCurrent,
 }: LoadFileConfig<F, T>): Promise<void> {
     setError(null);
     setLoading(true);
 
     try {
         const validation = validate(file);
+        if (!isCurrent()) return;
         setValidation(validation);
 
         if (!validation.valid) {
             setError(validation.errors.join('; '));
+            onError();
             return;
         }
 
         const result = await parse(file);
+        if (!isCurrent()) return;
         onSuccess(file, result);
     } catch (err) {
+        if (!isCurrent()) return;
         setError(formatErrorMessage(err));
         onError();
     } finally {
-        setLoading(false);
+        if (isCurrent()) {
+            setLoading(false);
+        }
     }
 }
 
@@ -78,14 +89,47 @@ export const useFilesStore = defineStore('files', () => {
     const isLoadingVideo = ref(false);
     const isLoadingGpx = ref(false);
     const error = ref<string | null>(null);
+    const videoError = ref<string | null>(null);
+    const gpxError = ref<string | null>(null);
+
+    // One generation per slot: a newer selection, removal, or reset
+    // supersedes any in-flight parse so it can never resurrect old media.
+    let videoGeneration = 0;
+    let gpxGeneration = 0;
 
     // Computed
     const hasVideo = computed(() => videoFile.value !== null && videoMeta.value !== null);
     const hasGpx = computed(() => gpxFile.value !== null && gpxData.value !== null);
     const isReady = computed(() => hasVideo.value && hasGpx.value);
 
+    function slotStatus(
+        loading: boolean,
+        valid: boolean,
+        slotError: string | null,
+    ): FileSlotStatus {
+        if (loading) return 'loading';
+        if (valid) return 'valid';
+        if (slotError !== null) return 'invalid';
+        return 'empty';
+    }
+
+    const videoFileStatus = computed(() =>
+        slotStatus(isLoadingVideo.value, hasVideo.value, videoError.value),
+    );
+    const gpxFileStatus = computed(() =>
+        slotStatus(isLoadingGpx.value, hasGpx.value, gpxError.value),
+    );
+
     // Actions
     async function setVideoFile(file: File): Promise<void> {
+        videoGeneration += 1;
+        const generation = videoGeneration;
+        // Invalidate any previous pair member immediately: a failed
+        // replacement must not leave the old file usable.
+        videoFile.value = null;
+        videoMeta.value = null;
+        videoValidation.value = null;
+
         await loadFile<File, VideoMeta>({
             file,
             validate: validateVideoFile,
@@ -100,12 +144,22 @@ export const useFilesStore = defineStore('files', () => {
                 videoMeta.value = null;
             },
             setLoading: (v) => { isLoadingVideo.value = v; },
-            setError: (e) => { error.value = e; },
+            setError: (e) => {
+                error.value = e;
+                videoError.value = e;
+            },
             setValidation: (v) => { videoValidation.value = v; },
+            isCurrent: () => generation === videoGeneration,
         });
     }
 
     async function setGpxFile(file: File): Promise<void> {
+        gpxGeneration += 1;
+        const generation = gpxGeneration;
+        gpxFile.value = null;
+        gpxData.value = null;
+        gpxValidation.value = null;
+
         await loadFile<File, GpxData>({
             file,
             validate: validateGpxFile,
@@ -119,26 +173,36 @@ export const useFilesStore = defineStore('files', () => {
                 gpxData.value = null;
             },
             setLoading: (v) => { isLoadingGpx.value = v; },
-            setError: (e) => { error.value = e; },
+            setError: (e) => {
+                error.value = e;
+                gpxError.value = e;
+            },
             setValidation: (v) => { gpxValidation.value = v; },
+            isCurrent: () => generation === gpxGeneration,
         });
     }
 
     function removeVideo(): void {
+        videoGeneration += 1;
         videoFile.value = null;
         videoMeta.value = null;
         videoValidation.value = null;
+        videoError.value = null;
         isLoadingVideo.value = false;
     }
 
     function removeGpx(): void {
+        gpxGeneration += 1;
         gpxFile.value = null;
         gpxData.value = null;
         gpxValidation.value = null;
+        gpxError.value = null;
         isLoadingGpx.value = false;
     }
 
     function reset(): void {
+        videoGeneration += 1;
+        gpxGeneration += 1;
         videoFile.value = null;
         gpxFile.value = null;
         videoMeta.value = null;
@@ -148,6 +212,8 @@ export const useFilesStore = defineStore('files', () => {
         isLoadingVideo.value = false;
         isLoadingGpx.value = false;
         error.value = null;
+        videoError.value = null;
+        gpxError.value = null;
     }
 
     return {
@@ -160,6 +226,10 @@ export const useFilesStore = defineStore('files', () => {
         isLoadingVideo,
         isLoadingGpx,
         error,
+        videoError,
+        gpxError,
+        videoFileStatus,
+        gpxFileStatus,
         hasVideo,
         hasGpx,
         isReady,
