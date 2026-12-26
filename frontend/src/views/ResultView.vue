@@ -137,7 +137,10 @@ const exportJob = useExportJob();
 /** Job-bound agent download exists only for the owned, ready job. */
 const agentJobId = computed(() => {
   const jobId = exportJob.currentJobId();
-  if (!jobId) return null;
+  // Read the reactive phase so the anchor appears when a mounted view
+  // observes the job finishing, not only when the job was already ready.
+  const phase = exportJob.currentPhase;
+  if (!jobId || phase !== "ready") return null;
   const status = exportJob.inspect(jobId);
   return status.ok && status.phase === "ready" ? jobId : null;
 });

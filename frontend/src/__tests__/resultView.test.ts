@@ -511,6 +511,33 @@ describe("ResultView", () => {
       wrapper.unmount();
     });
 
+    it("reveals the agent anchor when the owned job becomes ready after mount", async () => {
+      seedReadyFiles();
+      const jobs = useExportJob();
+      const receipt = jobs.startFromCurrentStores();
+      expect(receipt.ok).toBe(true);
+      const jobId = receipt.ok ? receipt.jobId : "";
+      await flush();
+
+      const wrapper = mount(ResultView, {
+        global: { stubs: { FileInfo: true } },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      expect(wrapper.find(`[data-agent-download="${jobId}"]`).exists()).toBe(false);
+
+      processorInstances.instances.at(-1)!.deferred.resolve(
+        new Blob(["rendered-video"], { type: "video/mp4" }),
+      );
+      await flush();
+      await flushPromises();
+
+      const anchor = wrapper.find(`[data-agent-download="${jobId}"]`);
+      expect(anchor.exists()).toBe(true);
+      expect(anchor.attributes("download")).toBe(`telemetriq-${jobId}.mp4`);
+      wrapper.unmount();
+    });
+
     it("prepares the same link repeatedly without invoking the picker", async () => {
       const blob = new Blob(["rendered-video"], { type: "video/mp4" });
       const { jobs, jobId } = await completeJob(blob);
