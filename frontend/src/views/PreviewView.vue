@@ -161,10 +161,9 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useFilesStore, useSyncStore, useSettingsStore } from "../stores";
 import { useTemplateCapabilities } from "../composables/useTemplateCapabilities";
-import { buildTelemetryTimeline } from "../modules/telemetryCore";
+import { useProjectPreview } from "../composables/useProjectPreview";
 import { getGpxTimeRange } from "../modules/syncEngine";
-import { preparePointsWithPower } from "../modules/telemetry/powerEstimator";
-import type { ExtendedOverlayConfig, TelemetryFrame } from "../core/types";
+import type { ExtendedOverlayConfig } from "../core/types";
 import type { MetricType } from "../modules/templates";
 import { useSeo } from "../composables/useSeo";
 import VideoPlayer from "../components/VideoPlayer.vue";
@@ -258,6 +257,7 @@ const router = useRouter();
 const filesStore = useFilesStore();
 const syncStore = useSyncStore();
 const settingsStore = useSettingsStore();
+const projectPreview = useProjectPreview();
 const templateCapabilities = useTemplateCapabilities();
 
 // Collapse synchronization panel by default when auto-sync succeeded.
@@ -277,7 +277,7 @@ watch(
 );
 
 const videoUrl = ref<string | null>(null);
-const telemetryFrames = ref<TelemetryFrame[]>([]);
+const telemetryFrames = computed(() => projectPreview.timeline ?? []);
 const manualStartTime = ref("");
 const manualTimezone = ref(180); // Default: UTC+3 (Moscow)
 
@@ -334,7 +334,7 @@ const timezones = [
   { value: 720, label: "UTC+12" },
 ];
 
-onMounted(() => {
+onMounted(async () => {
   if (!filesStore.isReady) {
     router.push("/");
     return;
@@ -345,21 +345,8 @@ onMounted(() => {
     videoUrl.value = URL.createObjectURL(filesStore.videoFile);
   }
 
-  // Build telemetry timeline
-  if (filesStore.gpxData) {
-    const points = preparePointsWithPower(filesStore.gpxData.points, settingsStore.runnerWeightKg);
-    telemetryFrames.value = buildTelemetryTimeline(points);
-  }
-
-  // Attempt auto-sync
-  if (filesStore.gpxData) {
-    syncStore.performAutoSync(
-      filesStore.gpxData.points,
-      filesStore.videoMeta?.startTime,
-      filesStore.videoMeta?.gps?.lat,
-      filesStore.videoMeta?.gps?.lon
-    );
-  }
+  // Shared lifecycle: prepares the timeline and auto-syncs once per pair.
+  await projectPreview.openPreview();
 });
 
 onUnmounted(() => {

@@ -203,6 +203,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useFilesStore, useProcessingStore, useSettingsStore } from "../stores";
+import { useProjectPreview } from "../composables/useProjectPreview";
 import { checkBrowserCapabilities } from "../modules/fileValidation";
 import { hasNativePowerData } from "../modules/telemetry/powerEstimator";
 import { useSeo } from "../composables/useSeo";
@@ -295,9 +296,11 @@ function onGpxRemoved(): void {
   filesStore.removeGpx();
 }
 
-function goToPreview(): void {
+async function goToPreview(): Promise<void> {
   processingStore.reset();
   settingsStore.setScreen("preview");
+  // Same shared lifecycle the agent `open_preview` tool uses.
+  await useProjectPreview().openPreview();
   router.push("/preview");
 }
 </script>

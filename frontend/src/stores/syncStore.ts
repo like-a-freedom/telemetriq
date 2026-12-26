@@ -18,11 +18,13 @@ export const useSyncStore = defineStore('sync', () => {
     const isAutoSyncing = ref(false);
     const syncError = ref<string | null>(null);
     const syncWarning = ref<string | null>(null);
-    const manualOverrideActive = ref(false);
+    const manualOverrideActiveRef = ref(false);
 
     // Computed
     const offsetSeconds = computed(() => syncConfig.value.offsetSeconds);
     const isAutoSynced = computed(() => syncConfig.value.autoSynced);
+    /** Read-only view of the internal manual-override flag for shared operations. */
+    const manualOverrideActive = computed(() => manualOverrideActiveRef.value);
 
     // Actions
     function setManualOffset(seconds: number, _videoDurationSeconds?: number): void {
@@ -31,7 +33,7 @@ export const useSyncStore = defineStore('sync', () => {
             offsetSeconds: safeSeconds,
             autoSynced: false,
         };
-        manualOverrideActive.value = true;
+        manualOverrideActiveRef.value = true;
         syncError.value = null;
     }
 
@@ -42,7 +44,7 @@ export const useSyncStore = defineStore('sync', () => {
         videoStartLon?: number,
         allowOverrideManual = false,
     ): Promise<void> {
-        if (manualOverrideActive.value && !allowOverrideManual) {
+        if (manualOverrideActiveRef.value && !allowOverrideManual) {
             return;
         }
 
@@ -60,7 +62,7 @@ export const useSyncStore = defineStore('sync', () => {
 
             syncConfig.value = result;
             autoSyncOffsetSeconds.value = result.offsetSeconds;
-            manualOverrideActive.value = false;
+            manualOverrideActiveRef.value = false;
 
             if (result.warning) {
                 syncWarning.value = result.warning;
@@ -84,7 +86,7 @@ export const useSyncStore = defineStore('sync', () => {
         isAutoSyncing.value = false;
         syncError.value = null;
         syncWarning.value = null;
-        manualOverrideActive.value = false;
+        manualOverrideActiveRef.value = false;
     }
 
     return {
@@ -95,6 +97,7 @@ export const useSyncStore = defineStore('sync', () => {
         syncWarning,
         offsetSeconds,
         isAutoSynced,
+        manualOverrideActive,
         setManualOffset,
         performAutoSync,
         reset,

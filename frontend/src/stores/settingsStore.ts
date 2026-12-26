@@ -2,62 +2,12 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { ExtendedOverlayConfig, AppScreen, TemplateId } from '../core/types';
 import { DEFAULT_OVERLAY_CONFIG } from '../modules/overlayRenderer';
-import { getTemplateConfig, getTemplateDefinition } from '../modules/templates';
-import type { MetricType } from '../modules/templates';
-
-type MetricFlagKey = 'showHr' | 'showPace' | 'showDistance' | 'showTime' | 'showSpeed' | 'showGrade' | 'showElevation' | 'showCadence' | 'showPower';
-
-const METRIC_FLAG_BY_TYPE: Record<MetricType, MetricFlagKey> = {
-    hr: 'showHr',
-    pace: 'showPace',
-    distance: 'showDistance',
-    time: 'showTime',
-    speed: 'showSpeed',
-    grade: 'showGrade',
-    elevation: 'showElevation',
-    cadence: 'showCadence',
-    power: 'showPower',
-};
-
-const METRIC_FLAG_KEYS = Object.values(METRIC_FLAG_BY_TYPE);
-
-/**
- * Resolve the canonical capabilities for a template id. Templates produced by
- * {@link defineTemplate} always carry {@link TemplateCapabilities}, so the
- * only `undefined` branch is "unknown template id", which we drop to the
- * horizon defaults to preserve prior behavior.
- */
-function getCapabilitiesFor(templateId: TemplateId) {
-    return getTemplateDefinition(templateId)?.capabilities ?? getTemplateDefinition('horizon')?.capabilities;
-}
-
-function templateSupportsPosition(templateId: TemplateId): boolean {
-    return getCapabilitiesFor(templateId)?.supportsPosition ?? false;
-}
-
-function applyTemplateMetricConstraints(config: ExtendedOverlayConfig): ExtendedOverlayConfig {
-    const template = getTemplateDefinition(config.templateId);
-    const capabilities = template?.capabilities;
-
-    if (!capabilities) {
-        return config;
-    }
-
-    const next = { ...config };
-
-    for (const [metric, flagKey] of Object.entries(METRIC_FLAG_BY_TYPE) as Array<[MetricType, MetricFlagKey]>) {
-        if (!capabilities.supportedMetrics.includes(metric)) {
-            next[flagKey] = false;
-            continue;
-        }
-
-        if (capabilities.requiredMetrics.includes(metric)) {
-            next[flagKey] = true;
-        }
-    }
-
-    return next;
-}
+import { getTemplateConfig } from '../modules/templates';
+import {
+    METRIC_FLAG_KEYS,
+    applyTemplateMetricConstraints,
+    templateSupportsPosition,
+} from '../modules/previewSettings';
 
 export const useSettingsStore = defineStore('settings', () => {
     // State
