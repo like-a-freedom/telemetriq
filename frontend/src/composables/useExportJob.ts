@@ -1,8 +1,9 @@
-import { defineStore } from 'pinia';
+import { defineStore, type Pinia } from 'pinia';
 import { ref, watch } from 'vue';
 import router from '../router';
 import { buildTelemetryTimeline } from '../modules/telemetryCore';
 import { VideoProcessor } from '../modules/videoProcessor';
+import { isSimulatedProcessing } from '../modules/processingSimulation';
 import {
     WorkerVideoProcessor,
     canUseVideoProcessingWorker,
@@ -55,18 +56,6 @@ const ACTIVE_PHASES: JobPhase[] = [
 ];
 
 const TERMINAL_PHASES: JobPhase[] = ['ready', 'failed', 'cancelled'];
-
-/**
- * Simulated processing exists only for dev E2E fixtures. Production builds
- * always run the real processor even with `?e2e` present, and WebMCP tools
- * are never exposed in simulated mode (enforced at registration).
- */
-export function isSimulatedProcessing(): boolean {
-    if (!import.meta.env.DEV) return false;
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).has('e2e')
-        || window.sessionStorage.getItem('e2e-mode') === '1';
-}
 
 function newJobId(): string {
     return globalThis.crypto?.randomUUID?.()
@@ -561,6 +550,6 @@ export const useExportJobStore = defineStore('exportJob', () => {
     };
 });
 
-export function useExportJob() {
-    return useExportJobStore();
+export function useExportJob(pinia?: Pinia) {
+    return useExportJobStore(pinia);
 }

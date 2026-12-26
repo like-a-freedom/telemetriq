@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { defineStore, type Pinia } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import type { GpxData, TelemetryFrame } from '../core/types';
 import { buildTelemetryTimeline } from '../modules/telemetryCore';
@@ -225,6 +225,6 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
     };
 });
 
-export function useProjectPreview() {
-    return useProjectPreviewStore();
+export function useProjectPreview(pinia?: Pinia) {
+    return useProjectPreviewStore(pinia);
 }
