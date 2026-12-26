@@ -71,6 +71,18 @@ test.describe('Result Page', () => {
         await expect(page).toHaveURL(/\/(\?e2e=1)?$/);
     });
 
+    test('should expose a job-bound agent download anchor for the owned result', async ({ page }) => {
+        await processAndGoToResult(page);
+
+        const anchor = page.locator('[data-agent-download]');
+        await expect(anchor).toBeVisible();
+        const jobId = await anchor.getAttribute('data-agent-download');
+        expect(jobId).toBeTruthy();
+        await expect(anchor).toHaveAttribute('download', `telemetriq-${jobId}.mp4`);
+        const href = await anchor.getAttribute('href');
+        expect(href).toMatch(/^blob:/);
+    });
+
     test('should redirect to upload if no result exists', async ({ page }) => {
         await page.goto('/result?e2e=1', { waitUntil: 'domcontentloaded' });
         await expect(page).toHaveURL(/\/(\?e2e=1)?$/);

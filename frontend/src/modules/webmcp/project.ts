@@ -83,7 +83,7 @@ export interface JobPort {
     inspect(jobId?: string): JobInspection | ToolFailure;
     cancel(jobId: string): JobInspection | ToolFailure;
     invalidate(): void;
-    prepareDownload?(jobId: string): Promise<Record<string, unknown> | ToolFailure>;
+    prepareDownloadUrl?(jobId: string): { url: string; bytes: number } | ToolFailure;
 }
 
 export interface ProjectSessionDeps {
@@ -417,8 +417,39 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
     }
 
     async function prepareDownload(call: Extract<ValidatedCall, { name: 'prepare_download' }>) {
-        if (!jobs?.prepareDownload) return makeFailure('RESULT_UNAVAILABLE');
-        return jobs.prepareDownload(call.jobId);
+        if (!jobs?.prepareDownloadUrl) return makeFailure('RESULT_UNAVAILABLE');
+
+        const prepared = jobs.prepareDownloadUrl(call.jobId);
+        if (!('url' in prepared)) return prepared;
+
+        if (routeName() !== 'result') {
+            await router.push('/result');
+        }
+
+        // Recheck identity after navigation before handing out the link.
+        const confirmed = jobs.prepareDownloadUrl(call.jobId);
+        if (!('url' in confirmed)) return confirmed;
+
+        const selector = `[data-agent-download="${call.jobId}"]`;
+        if (typeof document !== 'undefined') {
+            let found = false;
+            for (let attempt = 0; attempt < 100; attempt += 1) {
+                if (document.querySelector(selector)) {
+                    found = true;
+                    break;
+                }
+                await new Promise((resolve) => { setTimeout(resolve, 10); });
+            }
+            if (!found) return makeFailure('RESULT_UNAVAILABLE');
+        }
+
+        return {
+            ok: true,
+            jobId: call.jobId,
+            selector,
+            bytes: confirmed.bytes,
+            mime: 'video/mp4',
+        };
     }
 
     async function dispatch(name: ToolName | string, raw: unknown): Promise<Record<string, unknown>> {

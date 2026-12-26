@@ -5,10 +5,58 @@ import { createPinia, setActivePinia } from "pinia";
 
 const push = vi.fn();
 
-vi.mock("vue-router", () => ({
-  useRouter: () => ({ push }),
-}));
+vi.mock("vue-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("vue-router")>();
+  return { ...actual, useRouter: () => ({ push }) };
+});
 vi.mock("../composables/useSeo", () => ({ useSeo: () => { } }));
+
+const processorInstances = vi.hoisted(() => {
+  const instances: Array<{
+    deferred: { resolve: (b: Blob) => void; reject: (e: unknown) => void };
+  }> = [];
+  return { instances };
+});
+
+function makeDeferred() {
+  let resolve!: (v: Blob) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<Blob>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+vi.mock("../modules/videoProcessor", () => ({
+  VideoProcessor: class MockVideoProcessor {
+    deferred = makeDeferred();
+    constructor() {
+      processorInstances.instances.push(this);
+    }
+    process(): Promise<Blob> {
+      return this.deferred.promise;
+    }
+    cancel(): void {
+      this.deferred.reject(new Error("cancelled"));
+    }
+    pause(): void {}
+    resume(): void {}
+  },
+}));
+
+vi.mock("../modules/videoProcessing/workerRunner", () => ({
+  canUseVideoProcessingWorker: () => false,
+  WorkerVideoProcessor: class {
+    constructor() {
+      throw new Error("worker not used in tests");
+    }
+  },
+}));
+
+vi.mock("../router", () => ({
+  default: {
+    push: () => Promise.resolve(undefined),
+    currentRoute: { value: { name: "processing" } },
+  },
+}));
 
 // In-memory IndexedDB stub for BrowserFileSystem mock
 const persistedFiles = new Map<string, Blob>();
@@ -40,6 +88,34 @@ import { useFilesStore } from "../stores/filesStore";
 import { useProcessingStore } from "../stores/processingStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useSyncStore } from "../stores/syncStore";
+import { useExportJob } from "../composables/useExportJob";
+import { createProjectSession } from "../modules/webmcp/project";
+import { useProjectPreview } from "../composables/useProjectPreview";
+import { createRouter, createMemoryHistory } from "vue-router";
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+async function flush(times = 5) {
+  for (let i = 0; i < times; i += 1) await tick();
+}
+
+function seedReadyFiles() {
+  const files = useFilesStore();
+  files.videoFile = new File(["x"], "video.mp4");
+  files.videoMeta = {
+    duration: 60, width: 640, height: 360, fps: 30, codec: "avc1",
+    fileSize: 1000, fileName: "video.mp4",
+  } as never;
+  files.gpxFile = new File(["<gpx/>"], "track.gpx");
+  files.gpxData = {
+    name: "T",
+    points: [
+      { lat: 0, lon: 0, time: new Date(0) },
+      { lat: 0.001, lon: 0, time: new Date(60_000) },
+    ],
+    metadata: {},
+  };
+  useSyncStore().setManualOffset(0);
+}
 
 describe("ResultView", () => {
   beforeEach(() => {
@@ -398,6 +474,152 @@ describe("ResultView", () => {
 
       expect(wrapper.find('[data-testid="preview-disabled-hint"]').exists()).toBe(true);
       expect(wrapper.find('[data-testid="download-btn"]').exists()).toBe(true);
+    });
+  });
+
+  describe("agent download delivery", () => {
+    beforeEach(() => {
+      processorInstances.instances.length = 0;
+    });
+
+    async function completeJob(blob: Blob) {
+      seedReadyFiles();
+      const jobs = useExportJob();
+      const receipt = jobs.startFromCurrentStores();
+      expect(receipt.ok).toBe(true);
+      await flush();
+      processorInstances.instances.at(-1)!.deferred.resolve(blob);
+      await flush();
+      return { jobs, jobId: receipt.ok ? receipt.jobId : "" };
+    }
+
+    it("renders a job-bound anchor reusing the inline URL after a ready job", async () => {
+      const blob = new Blob(["rendered-video"], { type: "video/mp4" });
+      const { jobId } = await completeJob(blob);
+      const processingStore = useProcessingStore();
+
+      const wrapper = mount(ResultView, {
+        global: { stubs: { FileInfo: true } },
+        attachTo: document.body,
+      });
+      await flushPromises();
+
+      const anchor = wrapper.find(`[data-agent-download="${jobId}"]`);
+      expect(anchor.exists()).toBe(true);
+      expect(anchor.attributes("download")).toBe(`telemetriq-${jobId}.mp4`);
+      expect(anchor.attributes("href")).toBe(processingStore.resultUrl);
+      wrapper.unmount();
+    });
+
+    it("prepares the same link repeatedly without invoking the picker", async () => {
+      const blob = new Blob(["rendered-video"], { type: "video/mp4" });
+      const { jobs, jobId } = await completeJob(blob);
+      const picker = vi.fn();
+      (window as unknown as Record<string, unknown>).showSaveFilePicker = picker;
+
+      const first = jobs.prepareDownloadUrl(jobId);
+      const second = jobs.prepareDownloadUrl(jobId);
+      expect(first).toMatchObject({ url: expect.any(String), bytes: blob.size });
+      expect(second).toEqual(first);
+      expect(picker).not.toHaveBeenCalled();
+      delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+    });
+
+    it("never exposes an unowned restored result through agent delivery", async () => {
+      const processingStore = useProcessingStore();
+      processingStore.setResult(new Blob(["restored"], { type: "video/mp4" }));
+
+      const wrapper = mount(ResultView, {
+        global: { stubs: { FileInfo: true } },
+      });
+      await flushPromises();
+
+      expect(wrapper.find("[data-agent-download]").exists()).toBe(false);
+      const jobs = useExportJob();
+      expect(jobs.prepareDownloadUrl("anything")).toMatchObject({
+        ok: false, code: "JOB_NOT_FOUND",
+      });
+    });
+
+    it("rejects zero-byte and stale jobs", async () => {
+      const { jobs, jobId } = await completeJob(new Blob([], { type: "video/mp4" }));
+      expect(jobs.prepareDownloadUrl(jobId)).toMatchObject({
+        ok: false, code: "PROCESSING_FAILED",
+      });
+      // failed inspection carries the code; delivery must not succeed
+      expect(jobs.inspect(jobId)).toMatchObject({ phase: "failed" });
+
+      seedReadyFiles();
+      const second = jobs.startFromCurrentStores();
+      expect(second.ok).toBe(true);
+      expect(jobs.prepareDownloadUrl(jobId)).toMatchObject({
+        ok: false, code: "JOB_EXPIRED",
+      });
+    });
+
+    it("creates one owned URL when inline preview is disabled and revokes it once", async () => {
+      vi.spyOn(browserCapabilities, "shouldAvoidInlineResultPreview").mockReturnValue(true);
+      const createSpy = vi.spyOn(URL, "createObjectURL");
+      const revokeSpy = vi.spyOn(URL, "revokeObjectURL");
+
+      const blob = new Blob(["rendered-video"], { type: "video/mp4" });
+      const { jobs, jobId } = await completeJob(blob);
+      expect(useProcessingStore().resultUrl).toBeNull();
+
+      const prepared = jobs.prepareDownloadUrl(jobId);
+      expect(prepared.ok).toBeUndefined();
+      const url = (prepared as { url: string }).url;
+      const createdForJob = createSpy.mock.calls.length;
+
+      jobs.invalidate();
+      jobs.invalidate();
+      const revocations = revokeSpy.mock.calls.filter(([u]) => u === url);
+      expect(revocations).toHaveLength(1);
+      expect(createdForJob).toBeGreaterThan(0);
+    });
+
+    it("session prepare_download navigates and returns the selector receipt", async () => {
+      const blob = new Blob(["rendered-video"], { type: "video/mp4" });
+      const { jobs, jobId } = await completeJob(blob);
+
+      const wrapper = mount(ResultView, {
+        global: { stubs: { FileInfo: true } },
+        attachTo: document.body,
+      });
+      await flushPromises();
+
+      const stub = { render: () => null };
+      const memoryRouter = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: "/", name: "upload", component: stub },
+          { path: "/preview", name: "preview", component: stub },
+          { path: "/processing", name: "processing", component: stub },
+          { path: "/result", name: "result", component: stub },
+        ],
+      });
+      await memoryRouter.push("/");
+      const session = createProjectSession({
+        router: memoryRouter,
+        files: useFilesStore(),
+        settings: useSettingsStore(),
+        sync: useSyncStore(),
+        processing: useProcessingStore(),
+        preview: useProjectPreview(),
+        jobs,
+      });
+
+      const result = await session.dispatch("prepare_download", { jobId });
+      expect(result).toEqual({
+        ok: true,
+        jobId,
+        selector: `[data-agent-download="${jobId}"]`,
+        bytes: blob.size,
+        mime: "video/mp4",
+      });
+      expect(memoryRouter.currentRoute.value.name).toBe("result");
+      expect(document.querySelector(`[data-agent-download="${jobId}"]`)).not.toBeNull();
+      wrapper.unmount();
     });
   });
 });

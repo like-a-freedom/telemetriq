@@ -55,6 +55,16 @@
         </svg>
         Download
       </button>
+      <a
+        v-if="agentJobId && agentDownloadHref"
+        :href="agentDownloadHref"
+        :download="`telemetriq-${agentJobId}.mp4`"
+        :data-agent-download="agentJobId"
+        data-testid="agent-download"
+        class="result-view__btn result-view__btn--agent"
+      >
+        Download MP4
+      </a>
       <button
         class="result-view__btn"
         @click="startOver"
@@ -93,6 +103,7 @@ import {
 } from "../stores";
 import { useSeo } from "../composables/useSeo";
 import { shouldAvoidInlineResultPreview } from "../modules/videoProcessing/deviceProfile";
+import { useExportJob } from "../composables/useExportJob";
 import FileInfo from "../components/FileInfo.vue";
 
 // SEO
@@ -120,6 +131,25 @@ const resultSize = computed(() => {
 const showInlinePreview = computed(
   () => Boolean(processingStore.resultUrl) && !avoidInlinePreview
 );
+
+const exportJob = useExportJob();
+
+/** Job-bound agent download exists only for the owned, ready job. */
+const agentJobId = computed(() => {
+  const jobId = exportJob.currentJobId();
+  if (!jobId) return null;
+  const status = exportJob.inspect(jobId);
+  return status.ok && status.phase === "ready" ? jobId : null;
+});
+
+const agentDownloadHref = computed(() => {
+  const jobId = agentJobId.value;
+  if (!jobId) return null;
+  if (exportJob.agentDownloadJobId === jobId && exportJob.agentDownloadUrl) {
+    return exportJob.agentDownloadUrl;
+  }
+  return processingStore.resultUrl;
+});
 
 onMounted(async () => {
   // Restore persisted result if navigating directly to result page
@@ -176,6 +206,7 @@ async function downloadResult(): Promise<void> {
 }
 
 function startOver(): void {
+  exportJob.invalidate();
   filesStore.reset();
   syncStore.reset();
   processingStore.reset();
@@ -274,6 +305,12 @@ function startOver(): void {
   background: var(--color-success);
   opacity: 0.85;
   transform: translateY(-1px);
+}
+
+.result-view__btn--agent {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 @media (max-width: 640px) {

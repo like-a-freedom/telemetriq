@@ -87,6 +87,18 @@ export const useExportJobStore = defineStore('exportJob', () => {
 
     const currentId = ref<string | null>(null);
     const currentPhase = ref<JobPhase | null>(null);
+    const agentDownloadUrl = ref<string | null>(null);
+    const agentDownloadJobId = ref<string | null>(null);
+    let agentUrlOwned = false;
+
+    function revokeAgentDownloadUrl(): void {
+        if (agentDownloadUrl.value && agentUrlOwned) {
+            URL.revokeObjectURL(agentDownloadUrl.value);
+        }
+        agentDownloadUrl.value = null;
+        agentDownloadJobId.value = null;
+        agentUrlOwned = false;
+    }
 
     const records = new Map<string, JobRecord>();
     const ledger = new Map<string, { flags: string; jobId: string }>();
@@ -353,6 +365,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
             return makeFailure('BUSY');
         }
 
+        revokeAgentDownloadUrl();
         for (const record of records.values()) {
             record.superseded = true;
         }
@@ -463,7 +476,40 @@ export const useExportJobStore = defineStore('exportJob', () => {
         }
     }
 
+    function prepareDownloadUrl(
+        jobId: string,
+    ): { url: string; bytes: number } | ToolFailure {
+        const found = lookupRecordFailure(jobId);
+        if ('ok' in found && found.ok === false) return found;
+        const record = found as JobRecord;
+
+        if (record.phase === 'failed') return makeFailure('PROCESSING_FAILED');
+        if (record.phase !== 'ready') return makeFailure('RESULT_UNAVAILABLE');
+        const blob = record.resultBlob;
+        if (!blob || blob.size === 0) return makeFailure('RESULT_UNAVAILABLE');
+
+        if (agentDownloadJobId.value === jobId && agentDownloadUrl.value) {
+            return { url: agentDownloadUrl.value, bytes: blob.size };
+        }
+
+        revokeAgentDownloadUrl();
+
+        let url: string;
+        if (processingStore.resultBlob === blob && processingStore.resultUrl) {
+            // Reuse the store-owned inline URL; the store revokes it.
+            url = processingStore.resultUrl;
+            agentUrlOwned = false;
+        } else {
+            url = URL.createObjectURL(blob);
+            agentUrlOwned = true;
+        }
+        agentDownloadUrl.value = url;
+        agentDownloadJobId.value = jobId;
+        return { url, bytes: blob.size };
+    }
+
     function invalidate(): void {
+        revokeAgentDownloadUrl();
         const record = currentRecord();
         if (record && isActivePhase(record.phase)) {
             record.cancelled = true;
@@ -497,6 +543,9 @@ export const useExportJobStore = defineStore('exportJob', () => {
         currentJobId: () => currentId.value,
         currentPhase,
         wakeLockActive: wakeLock.isActive,
+        agentDownloadUrl,
+        agentDownloadJobId,
+        prepareDownloadUrl,
         start,
         startFromCurrentStores,
         snapshotFromCurrentStores,
