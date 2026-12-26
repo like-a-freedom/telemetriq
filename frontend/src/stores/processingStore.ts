@@ -45,6 +45,16 @@ export const useProcessingStore = defineStore('processing', () => {
     let persistTimer: ReturnType<typeof setInterval> | null = null;
     let lastPersistedVideoFileName = '';
 
+    // Timer writes, resets and reloads all use the same two storage keys.
+    // Order them even when the caller (a view or a timer) cannot await cleanup.
+    let storageIdle = Promise.resolve();
+    let generation = 0;
+    function queueStorage<T>(operation: () => Promise<T>): Promise<T> {
+        const pending = storageIdle.then(operation);
+        storageIdle = pending.then(() => {}, () => {});
+        return pending;
+    }
+
     // Computed
     const isComplete = computed(() => progress.value.phase === 'complete');
     const hasResult = computed(() => resultBlob.value !== null);
@@ -67,6 +77,7 @@ export const useProcessingStore = defineStore('processing', () => {
 
     // Actions
     function startProcessing(totalFrames: number): void {
+        generation += 1;
         isProcessing.value = true;
         processingError.value = null;
         processingWarning.value = null;
@@ -107,6 +118,7 @@ export const useProcessingStore = defineStore('processing', () => {
     }
 
     function setResult(blob: Blob): void {
+        generation += 1;
         stopPersistTimer();
         resultBlob.value = markRaw(blob);
         syncResultUrl(blob);
@@ -167,11 +179,12 @@ export const useProcessingStore = defineStore('processing', () => {
     }
 
     async function restorePersistedResult(): Promise<void> {
-        if (resultBlob.value || !resultStorage) return;
+        if (resultBlob.value || isProcessing.value || !resultStorage) return;
+        const restoring = generation;
 
         try {
-            const persistedBlob = await resultStorage.readFile(PERSISTED_RESULT_KEY);
-            if (!persistedBlob) return;
+            const persistedBlob = await queueStorage(() => resultStorage.readFile(PERSISTED_RESULT_KEY));
+            if (!persistedBlob || generation !== restoring || resultBlob.value) return;
 
             resultBlob.value = markRaw(persistedBlob);
             syncResultUrl(persistedBlob);
@@ -195,7 +208,7 @@ export const useProcessingStore = defineStore('processing', () => {
         if (!resultStorage) return false;
 
         try {
-            await resultStorage.writeFile(PERSISTED_RESULT_KEY, blob);
+            await queueStorage(() => resultStorage.writeFile(PERSISTED_RESULT_KEY, blob));
             return true;
         } catch (error) {
             console.warn('[processingStore] Failed to persist result', error);
@@ -205,6 +218,7 @@ export const useProcessingStore = defineStore('processing', () => {
 
     // Helpers
     function resetProcessingState(): void {
+        generation += 1;
         stopPersistTimer();
         void deletePersistedProcessingState();
         isProcessing.value = false;
@@ -221,7 +235,7 @@ export const useProcessingStore = defineStore('processing', () => {
         if (!resultStorage) return;
 
         try {
-            await resultStorage.deleteFile(PERSISTED_RESULT_KEY);
+            await queueStorage(() => resultStorage.deleteFile(PERSISTED_RESULT_KEY));
         } catch (error) {
             console.warn('[processingStore] Failed to delete persisted result', error);
         }
@@ -254,23 +268,25 @@ export const useProcessingStore = defineStore('processing', () => {
         };
 
         try {
-            await resultStorage.writeFile(
+            await queueStorage(() => resultStorage.writeFile(
                 PERSISTED_PROCESSING_STATE_KEY,
                 new Blob([JSON.stringify(state)], { type: 'application/json' }),
-            );
+            ));
         } catch (error) {
             console.warn('[processingStore] Failed to persist processing state', error);
         }
     }
 
     async function restorePersistedProcessingState(): Promise<PersistedProcessingState | null> {
-        if (!resultStorage) return null;
+        if (!resultStorage || isProcessing.value) return null;
+        const restoring = generation;
 
         try {
-            const blob = await resultStorage.readFile(PERSISTED_PROCESSING_STATE_KEY);
+            const blob = await queueStorage(() => resultStorage.readFile(PERSISTED_PROCESSING_STATE_KEY));
             if (!blob) return null;
 
             const text = await blob.text();
+            if (generation !== restoring) return null;
             const state = JSON.parse(text) as PersistedProcessingState;
 
             // Sanity check: state must be recent (within last 30 minutes)
@@ -290,7 +306,7 @@ export const useProcessingStore = defineStore('processing', () => {
         if (!resultStorage) return;
 
         try {
-            await resultStorage.deleteFile(PERSISTED_PROCESSING_STATE_KEY);
+            await queueStorage(() => resultStorage.deleteFile(PERSISTED_PROCESSING_STATE_KEY));
         } catch {
             // best-effort cleanup
         }

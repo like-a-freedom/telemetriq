@@ -125,6 +125,33 @@ describe('processingStore persisted result recovery', () => {
         expect(persistedFiles.has('processing-result')).toBe(false);
     });
 
+    it('does not resurrect a cancelled job from a delayed checkpoint write', async () => {
+        vi.useFakeTimers();
+        const { useProcessingStore } = await import('../stores/processingStore');
+        const store = useProcessingStore();
+        writeControl.blockKey = 'processing-state';
+        store.setLastPersistedVideoFileName('checkpoint.mp4');
+        store.startProcessing(100);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(writeControl.release).toBeTypeOf('function');
+        store.cancelProcessing();
+        writeControl.release?.();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await store.restorePersistedProcessingState()).toBeNull();
+    });
+
+    it('discards a stale restore after a new export starts', async () => {
+        const { useProcessingStore } = await import('../stores/processingStore');
+        const store = useProcessingStore();
+        persistedFiles.set('processing-result', new Blob(['previous']));
+        const restoring = store.restorePersistedResult();
+        store.startProcessing(20);
+        await restoring;
+        expect(store.isProcessing).toBe(true);
+        expect(store.hasResult).toBe(false);
+        store.cancelProcessing();
+    });
+
     it('warns when the ready result cannot be persisted for reload', async () => {
         const { useProcessingStore } = await import('../stores/processingStore');
         const store = useProcessingStore();

@@ -321,6 +321,21 @@ describe('useExportJob single owner', () => {
         expect(useProcessingStore().processingError).toBeNull();
     });
 
+    it('reports the same overall progress as the UI across phase changes', async () => {
+        seedStores();
+        const jobs = useExportJob();
+        jobs.startFromCurrentStores();
+        await flush();
+        const report = h.instances[0]!.options.onProgress!;
+        for (const [phase, percent] of [['processing', 90], ['muxing', 1]] as const) {
+            report({ phase, percent, framesProcessed: 9, totalFrames: 10 });
+            expect(jobs.inspect()).toMatchObject({
+                percent: useProcessingStore().progress.percent, processingPhase: phase,
+            });
+        }
+        jobs.cancelCurrent();
+    });
+
     it('pauses on visibility hidden and cancels from paused', async () => {
         seedStores();
         const jobs = useExportJob();

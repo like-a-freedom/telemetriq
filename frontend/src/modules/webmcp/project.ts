@@ -225,12 +225,7 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
             ...(call.sync ? { sync: call.sync } : {}),
         });
         if (!result.ok) {
-            return makeFailure(
-                (['INVALID_INPUT', 'UNKNOWN_TEMPLATE', 'UNSUPPORTED_METRICS', 'REQUIRED_METRICS', 'UNSUPPORTED_POSITION', 'NO_OVERLAP'] as const).includes(result.code as never)
-                    ? (result.code as ToolFailure['code'])
-                    : 'INVALID_INPUT',
-                result.metrics,
-            );
+            return makeFailure(result.code, result.metrics);
         }
         return {
             ok: true,
@@ -302,9 +297,9 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         if (staleFailure) return staleFailure;
 
         const snapshot = preflight(normalized);
-        if ('ok' in snapshot && snapshot.ok === false) return snapshot;
+        if ('ok' in snapshot) return snapshot;
 
-        return jobs.start(snapshot as ExportSnapshot, normalized);
+        return jobs.start(snapshot, normalized);
     }
 
     function cancelExport(call: Extract<ValidatedCall, { name: 'cancel_export' }>) {

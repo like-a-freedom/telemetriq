@@ -133,7 +133,7 @@ export const useExportJobStore = defineStore('exportJob', () => {
         return base;
     }
 
-    function lookupRecordFailure(jobId: string): ToolFailure | JobRecord {
+    function lookupRecord(jobId: string): ToolFailure | JobRecord {
         const record = current.value;
         if (record?.jobId !== jobId) {
             return makeFailure(expired.has(jobId) ? 'JOB_EXPIRED' : 'JOB_NOT_FOUND');
@@ -143,8 +143,8 @@ export const useExportJobStore = defineStore('exportJob', () => {
 
     function inspect(jobId?: string): JobInspection | ToolFailure {
         if (jobId !== undefined) {
-            const found = lookupRecordFailure(jobId);
-            return 'ok' in found && found.ok === false ? found : inspection(found as JobRecord);
+            const found = lookupRecord(jobId);
+            return 'ok' in found ? found : inspection(found);
         }
         const record = current.value;
         if (!record) return makeFailure('JOB_NOT_FOUND');
@@ -277,11 +277,11 @@ export const useExportJobStore = defineStore('exportJob', () => {
 
             const processor = createRunner(record, (progress) => {
                 if (!isLive(record)) return;
-                record.percent = progress.percent;
                 if (progress.warning && !record.warningCodes.includes('PROCESSING_WARNING')) {
                     record.warningCodes.push('PROCESSING_WARNING');
                 }
                 processingStore.updateProgress(progress);
+                record.percent = processingStore.progress.percent;
             });
             record.processor = processor;
 
@@ -426,9 +426,8 @@ export const useExportJobStore = defineStore('exportJob', () => {
     }
 
     function cancel(jobId: string): JobInspection | ToolFailure {
-        const found = lookupRecordFailure(jobId);
-        if ('ok' in found && found.ok === false) return found;
-        const record = found as JobRecord;
+        const record = lookupRecord(jobId);
+        if ('ok' in record) return record;
 
         if (record.phase === 'cancelling' || TERMINAL_PHASES.includes(record.phase)) {
             return inspection(record);
@@ -460,9 +459,8 @@ export const useExportJobStore = defineStore('exportJob', () => {
     function prepareDownloadUrl(
         jobId: string,
     ): { url: string; bytes: number } | ToolFailure {
-        const found = lookupRecordFailure(jobId);
-        if ('ok' in found && found.ok === false) return found;
-        const record = found as JobRecord;
+        const record = lookupRecord(jobId);
+        if ('ok' in record) return record;
 
         if (record.phase === 'failed') return makeFailure('PROCESSING_FAILED');
         if (record.phase !== 'ready') return makeFailure('RESULT_UNAVAILABLE');

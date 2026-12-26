@@ -266,4 +266,4 @@ export interface PreviewSnapshot {
 
 export type PreviewEditResult =
     | { ok: true; changed: boolean; snapshot: PreviewSnapshot }
-    | { ok: false; code: string; metrics?: MetricType[] };
+    | { ok: false; code: OverlayValidationCode | 'NO_OVERLAP'; metrics?: MetricType[] };

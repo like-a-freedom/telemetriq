@@ -186,6 +186,7 @@ const webGPUStatus = ref<{
 } | null>(null);
 const pageVisible = ref(document.visibilityState === 'visible');
 let cancelNavigation = false;
+let disposed = false;
 
 // Check WebGPU status
 function checkWebGPUStatus() {
@@ -217,8 +218,9 @@ onMounted(async () => {
   checkWebGPUStatus();
 
   // Restore persisted result — user might have refreshed after processing completed
-  if (!processingStore.hasResult) {
+  if (!processingStore.hasResult && !exportJob.hasCurrentJob()) {
     await processingStore.restorePersistedResult();
+    if (disposed) return;
   }
 
   if (processingStore.hasResult && !isE2E && !exportJob.hasCurrentJob()) {
@@ -234,6 +236,7 @@ onMounted(async () => {
   if (!filesStore.isReady && !isE2E && !exportJob.hasCurrentJob()) {
     // Check if there was an interrupted processing session
     const interrupted = await processingStore.restorePersistedProcessingState();
+    if (disposed || exportJob.hasCurrentJob()) return;
     if (interrupted) {
       // Show interrupted state — user can decide to start over
       interruptedProcessing.value = {
@@ -257,6 +260,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  disposed = true;
   document.removeEventListener("visibilitychange", onVisibilityChange);
   // Leaving the route mid-job cancels it instead of orphaning a processor.
   exportJob.handleRouteExit();

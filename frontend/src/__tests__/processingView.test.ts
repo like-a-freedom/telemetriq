@@ -151,6 +151,14 @@ describe("ProcessingView", () => {
       });
     }
 
+    it("does not start a new export if recovery finishes after unmount", async () => {
+      setupFilesReady();
+      const wrapper = mount(ProcessingView, { global: { stubs: { ProgressBar: true } } });
+      wrapper.unmount();
+      await flushPromises();
+      expect(useExportJob().hasCurrentJob()).toBe(false);
+    });
+
     it("cancels the queued result redirect when the agent leaves first", async () => {
       vi.useFakeTimers();
       try {
