@@ -137,9 +137,12 @@ export function validateOverlayChoice(choice: OverlayChoice): OverlayValidation 
     }
 
     const metrics = choice.metrics;
+    if (!Array.isArray(metrics) || metrics.length === 0) {
+        return { ok: false, code: 'INVALID_INPUT' };
+    }
     const hasDuplicates = new Set(metrics).size !== metrics.length;
     const hasUnknown = metrics.some((metric) => !METRICS_IN_ORDER.includes(metric));
-    if (!Array.isArray(metrics) || metrics.length === 0 || hasDuplicates || hasUnknown) {
+    if (hasDuplicates || hasUnknown) {
         return { ok: false, code: 'INVALID_INPUT' };
     }
 

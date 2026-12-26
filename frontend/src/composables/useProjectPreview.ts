@@ -49,6 +49,7 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
         () => {
             timeline.value = null;
             isReady.value = false;
+            isOpening.value = false;
             prepared = null;
         },
         { flush: 'sync' },
@@ -66,27 +67,40 @@ export const useProjectPreviewStore = defineStore('projectPreview', () => {
         if (!filesStore.isReady || !filesStore.gpxData || !filesStore.videoFile) return;
         if (matchesPreparedPair()) return;
 
+        const videoFile = filesStore.videoFile;
+        const gpxData = filesStore.gpxData;
+        const weightKg = settingsStore.runnerWeightKg;
+        const isSamePair = (): boolean =>
+            filesStore.videoFile === videoFile
+            && filesStore.gpxData === gpxData
+            && settingsStore.runnerWeightKg === weightKg;
+
         isOpening.value = true;
         try {
             const points = preparePointsWithPower(
-                filesStore.gpxData.points,
-                settingsStore.runnerWeightKg,
+                gpxData.points,
+                weightKg,
             );
             timeline.value = buildTelemetryTimeline(points);
             prepared = {
-                videoFile: filesStore.videoFile,
-                gpxData: filesStore.gpxData,
-                weightKg: settingsStore.runnerWeightKg,
+                videoFile,
+                gpxData,
+                weightKg,
             };
             await syncStore.performAutoSync(
-                filesStore.gpxData.points,
+                gpxData.points,
                 filesStore.videoMeta?.startTime,
                 filesStore.videoMeta?.gps?.lat,
                 filesStore.videoMeta?.gps?.lon,
             );
+            // Inputs may be replaced while automatic synchronization awaits.
+            // Never publish readiness for an outdated pair.
+            if (!isSamePair()) return;
             isReady.value = true;
         } finally {
-            isOpening.value = false;
+            if (isSamePair()) {
+                isOpening.value = false;
+            }
         }
     }
 

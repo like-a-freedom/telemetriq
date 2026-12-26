@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import type { TrackPoint } from '../core/types';
 import { getTemplateConfig } from '../modules/templates';
@@ -98,6 +98,13 @@ describe('overlay choice validation and building', () => {
         });
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.code).toBe('UNSUPPORTED_POSITION');
+    });
+
+    it('rejects a malformed metrics payload without throwing', () => {
+        expect(validateOverlayChoice({
+            templateId: 'horizon',
+            metrics: null as never,
+        })).toEqual({ ok: false, code: 'INVALID_INPUT' });
     });
 
     it('buildOverlay applies the exact enabled set and reuses template defaults on switch', () => {
@@ -324,5 +331,31 @@ describe('useProjectPreview shared operations', () => {
         files.reset();
         expect(preview.timeline).toBeNull();
         expect(preview.isReady).toBe(false);
+    });
+
+    it('stays not ready when inputs are replaced while auto-sync is pending', async () => {
+        const files = seedFiles(makePoints());
+        const sync = useSyncStore();
+        let releaseAutoSync!: () => void;
+        const autoSyncGate = new Promise<void>((resolve) => {
+            releaseAutoSync = resolve;
+        });
+        const spy = vi.spyOn(sync, 'performAutoSync').mockImplementation(async () => {
+            await autoSyncGate;
+        });
+
+        const preview = useProjectPreview();
+        const opening = preview.openPreview();
+        expect(preview.isOpening).toBe(true);
+
+        files.gpxData = { name: 'Replacement', points: makePoints(6), metadata: {} };
+        expect(preview.timeline).toBeNull();
+        releaseAutoSync();
+        await opening;
+
+        expect(preview.isReady).toBe(false);
+        expect(preview.isOpening).toBe(false);
+        expect(preview.timeline).toBeNull();
+        spy.mockRestore();
     });
 });
