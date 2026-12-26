@@ -200,6 +200,16 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         { flush: 'sync' },
     );
 
+    // Preview initialization and invalidation change the editable lifecycle
+    // state; a revision obtained before it settled must not be reusable.
+    const stopPreviewWatching = watch(
+        () => [preview.isOpening, preview.isReady] as const,
+        () => {
+            revision = newSessionId();
+        },
+        { flush: 'sync' },
+    );
+
     const routeName = (): string | undefined => {
         const name = router.currentRoute.value.name;
         return typeof name === 'string' ? name : undefined;
@@ -484,6 +494,9 @@ export function createProjectSession(deps: ProjectSessionDeps): ProjectSession {
         dispatch,
         preflight,
         revision: () => revision,
-        dispose: () => stopWatching(),
+        dispose: () => {
+            stopWatching();
+            stopPreviewWatching();
+        },
     };
 }

@@ -342,6 +342,25 @@ describe('project session configure concurrency', () => {
         expect(secondResult).toMatchObject({ ok: false, code: 'STALE_REVISION' });
     });
 
+    it('rotates the revision when preview initialization settles', async () => {
+        const { session, preview } = await setupSession();
+        const before = await inspectOk(session);
+
+        const opened = await session.dispatch('open_preview', { revision: before.revision });
+        expect(opened).toMatchObject({ ok: true, phase: 'opening' });
+        await preview.openPreview();
+
+        const after = await inspectOk(session);
+        expect(after.phase).toBe('preview');
+        expect(after.revision).not.toBe(before.revision);
+
+        const stale = await session.dispatch('configure_preview', {
+            revision: before.revision,
+            overlay: { templateId: 'horizon', metrics: ['hr'] },
+        });
+        expect(stale).toMatchObject({ ok: false, code: 'STALE_REVISION' });
+    });
+
     it('keeps the revision on a no-op edit', async () => {
         const { session, revision } = await setupPreviewReady();
         const snapshot = await inspectOk(session);
