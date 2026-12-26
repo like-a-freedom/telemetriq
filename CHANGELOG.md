@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-26
+
+### Fixed
+
+- Export job ownership is now isolated per request: a stale start cannot launch a render after inputs were replaced, cancelled or saved jobs are fenced from late writes, and finished media expires from tab memory instead of being retained for the whole session.
+- Recovery of a restored tab no longer resurrects cancelled work or lets a late checkpoint read reset a newer export.
+- Unchanged sync diagnostics no longer rotate the project revision, so an agent holding the current revision is not rejected after re-inspecting the same state.
+
+### Changed
+
+- Agent setup instructions moved to the top of the README, ahead of screenshots, with requirements for the agent host stated up front.
+- Shared export logic no longer depends on the WebMCP adapter, and a delayed wake-lock request no longer stalls export launch.
+
 ## [1.6.1] - 2026-12-26
 
 ### Fixed
@@ -104,6 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The production build includes all required site assets and resolves the web
   manifest from the configured base path.
 
+[1.6.2]: https://github.com/like-a-freedom/telemetriq/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/like-a-freedom/telemetriq/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/like-a-freedom/telemetriq/compare/v1.4.0...v1.5.0
